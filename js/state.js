@@ -65,6 +65,7 @@ export const DEFAULT_SETTINGS = {
   scraperEase: 0.74,
   vibeBoost: 0.75,
   vacuumPower: 0.75,
+  touchOffsetPx: 48,
   oilSheen: 0.68,
   redness: 0.48,
   flakeColor: 0.56,
@@ -91,6 +92,8 @@ export function createInitialState() {
     steamState: 'skipped', // full | briefly | skipped
     careStep: 'dropper', // dropper | massager
     hydration: 0,
+    dropperProgress: 0,
+    massagerProgress: 0,
     usedDropper: false,
     usedMassager: false,
     toolOpts: {

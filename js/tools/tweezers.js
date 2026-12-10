@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 
 export class TweezersTool {
   constructor() {
@@ -54,6 +54,7 @@ export class TweezersTool {
     this.model.add(cap);
 
     this.heldMesh = null;
+    this._releaseTimer = null;
     this.model.rotation.set(-0.32, 0, 0.18);
   }
 
@@ -67,18 +68,29 @@ export class TweezersTool {
 
   holdPlaque(plaque) {
     this.releaseHeld();
-    if (!plaque) return;
-    const m = plaque.mesh.clone();
+    if (!plaque || !plaque.geometry) return;
+    const mat = new THREE.MeshStandardMaterial({
+      color: plaque.colorHex || 0xf4e8c6,
+      roughness: 0.65,
+      metalness: 0.02,
+    });
+    const m = new THREE.Mesh(plaque.geometry, mat);
+    if (plaque.scale) m.scale.copy(plaque.scale);
     m.position.set(0, 0.03, -0.08);
     m.rotation.set(0.35, 0.2, 0.15);
     this.model.add(m);
     this.heldMesh = m;
-    setTimeout(() => this.releaseHeld(), 950);
+    this._releaseTimer = setTimeout(() => this.releaseHeld(), 950);
   }
 
   releaseHeld() {
+    if (this._releaseTimer) {
+      clearTimeout(this._releaseTimer);
+      this._releaseTimer = null;
+    }
     if (this.heldMesh) {
       this.model.remove(this.heldMesh);
+      this.heldMesh.material?.dispose();
       this.heldMesh = null;
     }
   }

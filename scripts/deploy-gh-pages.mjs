@@ -51,6 +51,9 @@ async function collectFiles() {
     'styles.css',
     'manifest.webmanifest',
     'icon.svg',
+    'icon-192.png',
+    'icon-512.png',
+    'apple-touch-icon.png',
     'vendor/three.module.min.js',
   ];
 
@@ -75,10 +78,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function main() {
   const token = getToken();
   if (!token) throw new Error('No GitHub token from gh auth token');
+  const allowCreateRepo = process.argv.includes('--create-repo');
 
-  // 1. Ensure repository exists
-  let repoRes = await ghApi(token, `/repos/${OWNER}/${REPO}`);
+  // 1. Check repository existence
+  const repoRes = await ghApi(token, `/repos/${OWNER}/${REPO}`);
   if (repoRes.status === 404) {
+    if (!allowCreateRepo) {
+      throw new Error(`Repository ${OWNER}/${REPO} not found. Pass --create-repo explicitly to create it.`);
+    }
     console.log(`Creating public repository ${OWNER}/${REPO}...`);
     const createRes = await ghApi(token, '/user/repos', {
       method: 'POST',
@@ -101,7 +108,7 @@ async function main() {
     );
   }
 
-  // 2. Get current main branch HEAD SHA
+  // 2. Get current main branch HEAD SHA & base_tree SHA
   let refRes = await ghApi(token, `/repos/${OWNER}/${REPO}/git/ref/heads/${BRANCH}`);
   for (let i = 0; i < 4 && !refRes.ok; i++) {
     await sleep(1000);
@@ -111,6 +118,11 @@ async function main() {
     throw new Error(`Cannot read heads/${BRANCH}: ${refRes.status} (reqId=${refRes.reqId}) ${refRes.text}`);
   }
   const parentSha = refRes.data.object.sha;
+  const parentCommitRes = await ghApi(token, `/repos/${OWNER}/${REPO}/git/commits/${parentSha}`);
+  if (!parentCommitRes.ok) {
+    throw new Error(`Cannot read commit ${parentSha}: ${parentCommitRes.text}`);
+  }
+  const baseTreeSha = parentCommitRes.data.tree.sha;
 
   // 3. Upload blobs
   const relFiles = await collectFiles();
@@ -153,31 +165,32 @@ async function main() {
     });
   }
 
-  // 4. Create Git tree & commit & update ref
+  // 4. Create Git tree anchored to base_tree (preserves remote files) & fast-forward ref (force: false)
   const treeRes = await ghApi(token, `/repos/${OWNER}/${REPO}/git/trees`, {
     method: 'POST',
-    body: { tree: treeEntries },
+    body: { base_tree: baseTreeSha, tree: treeEntries },
   });
   if (!treeRes.ok) throw new Error(`Tree failed (${treeRes.status}, reqId=${treeRes.reqId}): ${treeRes.text}`);
 
   const commitRes = await ghApi(token, `/repos/${OWNER}/${REPO}/git/commits`, {
     method: 'POST',
     body: {
-      message: 'Add full v2.0 project with bilingual README and mobile PWA support',
+      message: 'Fix GPT review P0/P1 issues, touch offset, and PNG icons',
       tree: treeRes.data.sha,
       parents: [parentSha],
     },
   });
   if (!commitRes.ok) throw new Error(`Commit failed (${commitRes.status}, reqId=${commitRes.reqId}): ${commitRes.text}`);
 
+  const newCommitSha = commitRes.data.sha;
   const updateRef = await ghApi(token, `/repos/${OWNER}/${REPO}/git/refs/heads/${BRANCH}`, {
     method: 'PATCH',
-    body: { sha: commitRes.data.sha, force: true },
+    body: { sha: newCommitSha, force: false },
   });
   if (!updateRef.ok) throw new Error(`Ref update failed (${updateRef.status}, reqId=${updateRef.reqId}): ${updateRef.text}`);
-  console.log(`Committed ${commitRes.data.sha.slice(0, 7)} to ${OWNER}/${REPO}:${BRANCH}`);
+  console.log(`Committed ${newCommitSha.slice(0, 7)} to ${OWNER}/${REPO}:${BRANCH}`);
 
-  // 5. Enable GitHub Pages
+  // 5. Ensure GitHub Pages enabled
   const pagesEnable = await ghApi(token, `/repos/${OWNER}/${REPO}/pages`, {
     method: 'POST',
     body: { source: { branch: BRANCH, path: '/' } },
@@ -186,15 +199,18 @@ async function main() {
     throw new Error(`Pages enable failed (${pagesEnable.status}, reqId=${pagesEnable.reqId}): ${pagesEnable.text}`);
   }
 
-  // 6. Poll build status
+  // 6. Poll build status until the latest build matches newCommitSha
   let pagesUrl = `https://${OWNER.toLowerCase()}.github.io/${REPO}/`;
   for (let i = 0; i < 30; i++) {
-    const p = await ghApi(token, `/repos/${OWNER}/${REPO}/pages`);
-    if (p.ok && p.data) {
-      if (p.data.html_url) pagesUrl = p.data.html_url;
-      console.log(`Pages status [${i + 1}/30]: ${p.data.status || 'pending'}`);
-      if (p.data.status === 'built') break;
-    }
+    const [p, b] = await Promise.all([
+      ghApi(token, `/repos/${OWNER}/${REPO}/pages`),
+      ghApi(token, `/repos/${OWNER}/${REPO}/pages/builds/latest`),
+    ]);
+    if (p.ok && p.data?.html_url) pagesUrl = p.data.html_url;
+    const buildCommit = b.ok ? b.data?.commit : null;
+    const buildStatus = b.ok ? b.data?.status : p.data?.status;
+    console.log(`Pages build [${i + 1}/30]: status=${buildStatus || 'pending'} commit=${buildCommit ? buildCommit.slice(0, 7) : 'none'}`);
+    if (buildStatus === 'built' && buildCommit === newCommitSha) break;
     await sleep(3000);
   }
 
@@ -202,7 +218,7 @@ async function main() {
   for (let i = 0; i < 10; i++) {
     const check = await fetch(pagesUrl).catch(() => null);
     if (check && check.ok) {
-      console.log(`LIVE_URL=${pagesUrl} (HTTP ${check.status})`);
+      console.log(`LIVE_URL=${pagesUrl} (HTTP ${check.status}, commit=${newCommitSha.slice(0, 7)})`);
       return;
     }
     await sleep(2000);

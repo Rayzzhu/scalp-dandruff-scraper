@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 
 export const SCALP_SPAN_X = 13.2;
 export const SCALP_SPAN_Z = 15.0;
@@ -206,7 +206,8 @@ export class ScalpSystem {
   reset(preset, settings) {
     this._preset = preset;
     this._settings = settings;
-    const targetSize = settings.quality === 'light' ? 1024 : 1536;
+    const isMobile = typeof window !== 'undefined' && (window.innerWidth < 768 || (navigator.maxTouchPoints || 0) > 0);
+    const targetSize = settings.quality === 'light' ? 768 : isMobile ? 1024 : 1536;
     if (this.texSize !== targetSize) {
       this._setCanvasSizes(targetSize);
     }
@@ -422,8 +423,8 @@ export class ScalpSystem {
     this.material.clearcoatRoughness = Math.max(0.15, 0.54 - settings.oilSheen * 0.32);
   }
 
-  flush(nowMs) {
-    if (nowMs - this._lastUpload < 45) return;
+  flush(nowMs, force = false) {
+    if (!force && nowMs - this._lastUpload < 45) return;
     if (this._dirtyDiff) {
       this._compositeDiffuse();
       this.diffTex.needsUpdate = true;

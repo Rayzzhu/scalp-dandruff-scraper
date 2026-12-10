@@ -92,6 +92,7 @@ export const STRINGS = {
       strip: '去屑粘贴条 · 背面整片剥离',
       vacuum: '吸尘集尘仓 · 吸入战果',
       sub: '拖动 360° 旋转查看细节 · 已自动存入相册',
+      subNotSaved: '拖动 360° 旋转查看细节 · 隐私模式未存入相册',
     },
     tabs: {
       tools: '工具',
@@ -105,6 +106,7 @@ export const STRINGS = {
       scraperEase: '刮板剥离度',
       vibeBoost: '震动加成',
       vacuumPower: '吸尘吸力',
+      touchOffset: '手指触点偏移',
       oilSheen: '头皮出油光泽',
       redness: '红敏可见度',
       flakeColor: '头屑偏黄度',
@@ -137,7 +139,11 @@ export const STRINGS = {
     steamQuality: { full: '充分软化', briefly: '短暂热敷', skipped: '直接跳过' },
     careDoneYes: '精华 · 按摩',
     careDonePart: '仅精华',
+    careDoneMassager: '仅按摩',
     careDoneNo: '未护理',
+    webglErrorTitle: '图形环境暂时不可用',
+    webglErrorDesc: '当前浏览器未能开启 WebGL 2，或图形上下文暂时中断。请尝试点击重试，或点击右上角「在浏览器中打开」。',
+    retry: '重试',
   },
   ja: {
     title: 'フケ取り',
@@ -232,6 +238,7 @@ export const STRINGS = {
       strip: '粘着テープ · 裏面の収穫',
       vacuum: 'ダストカップ · 吸引結果',
       sub: 'ドラッグで360°回転 · アルバムに自動保存されました',
+      subNotSaved: 'ドラッグで360°回転 · 端末保存不可のため記録されません',
     },
     tabs: {
       tools: '道具',
@@ -245,6 +252,7 @@ export const STRINGS = {
       scraperEase: 'ヘラの剥がれやすさ',
       vibeBoost: '振動ブースト',
       vacuumPower: '吸引力',
+      touchOffset: '指オフセット',
       oilSheen: '頭皮のテカリ',
       redness: '赤みの強さ',
       flakeColor: 'フケの黄ばみ',
@@ -277,7 +285,11 @@ export const STRINGS = {
     steamQuality: { full: 'しっかり軟化', briefly: '少しだけ', skipped: 'スキップ' },
     careDoneYes: 'セラム・ブラシ',
     careDonePart: 'セラムのみ',
+    careDoneMassager: 'ブラシのみ',
     careDoneNo: 'なし',
+    webglErrorTitle: 'グラフィック環境が利用できません',
+    webglErrorDesc: 'このブラウザでは WebGL 2 が無効か、コンテキストが中断されました。再試行するか、外部ブラウザで開いてください。',
+    retry: '再試行',
   },
   en: {
     title: 'Scalp Dandruff Scraper',
@@ -372,6 +384,7 @@ export const STRINGS = {
       strip: 'Adhesive Strip · Underside Peel',
       vacuum: 'Vacuum Chamber · Collected Flakes',
       sub: 'Drag to orbit 360° · Saved to Album',
+      subNotSaved: 'Drag to orbit 360° · Storage full/private, not saved',
     },
     tabs: {
       tools: 'Tools',
@@ -385,6 +398,7 @@ export const STRINGS = {
       scraperEase: 'Scraper lift ease',
       vibeBoost: 'Vibe mist boost',
       vacuumPower: 'Suction power',
+      touchOffset: 'Touch offset',
       oilSheen: 'Scalp oil sheen',
       redness: 'Redness visibility',
       flakeColor: 'Flake yellowness',
@@ -417,7 +431,11 @@ export const STRINGS = {
     steamQuality: { full: 'Well steamed', briefly: 'Briefly', skipped: 'Skipped' },
     careDoneYes: 'Serum · Massager',
     careDonePart: 'Serum only',
+    careDoneMassager: 'Massager only',
     careDoneNo: 'None',
+    webglErrorTitle: 'Graphics Context Unavailable',
+    webglErrorDesc: 'WebGL 2 is unavailable or paused in this browser. Tap Retry or open this page in Safari / Chrome.',
+    retry: 'Retry',
   },
 };
 

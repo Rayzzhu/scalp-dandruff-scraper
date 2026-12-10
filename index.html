@@ -13,19 +13,13 @@
   <meta property="og:title" content="头皮屑刮除 · 3D 微距解压模拟" />
   <meta property="og:description" content="热敷软化、6种去屑工具、3D特写与头皮精华护理，手机直接打开畅玩。" />
   <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500&family=Zen+Kaku+Gothic+New:wght@300;400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "./vendor/three.module.min.js"
-      }
-    }
-  </script>
 </head>
 <body>
   <canvas id="c"></canvas>
@@ -140,7 +134,7 @@
     <div id="tool-drawer" class="tool-drawer card-paper hidden">
       <div class="drawer-head">
         <span data-i18n="selectTool">选择工具</span>
-        <button id="btn-close-drawer" class="icon-close">✕</button>
+        <button id="btn-close-drawer" class="icon-close" aria-label="Close">✕</button>
       </div>
       <div class="tool-grid" id="tool-grid"></div>
     </div>
@@ -175,7 +169,7 @@
     <div class="modal-card card-paper">
       <div class="modal-head">
         <h2 data-i18n="settings">设置</h2>
-        <button id="btn-close-settings" class="icon-close">✕</button>
+        <button id="btn-close-settings" class="icon-close" aria-label="Close">✕</button>
       </div>
       <div class="tabs" id="settings-tabs">
         <button class="tab-btn active" data-tab="tools" data-i18n="tabs.tools">工具</button>
@@ -197,7 +191,7 @@
     <div class="modal-card card-paper album-card">
       <div class="modal-head">
         <h2 data-i18n="album">相册</h2>
-        <button id="btn-close-album" class="icon-close">✕</button>
+        <button id="btn-close-album" class="icon-close" aria-label="Close">✕</button>
       </div>
       <p class="album-note" data-i18n="albumNote">每次查看用过的工具、黑布拍落碎屑或揭下的粘贴条时，都会自动保存 1 张照片（本机最多保留最新 12 张）。</p>
       <div id="album-grid" class="album-grid"></div>
@@ -258,10 +252,23 @@
     <div class="modal-card card-paper save-preview-card">
       <div class="modal-head">
         <h2 data-i18n="saveImage">保存结果图</h2>
-        <button id="btn-close-save-preview" class="icon-close">✕</button>
+        <button id="btn-close-save-preview" class="icon-close" aria-label="Close">✕</button>
       </div>
       <p class="album-note" data-i18n="longPressSaveHint">长按下方图片即可保存到手机相册或转发给朋友</p>
       <img id="save-preview-img" class="save-preview-img" alt="Result Card" />
+    </div>
+  </div>
+
+  <!-- WebGL / Context Fallback Modal -->
+  <div id="webgl-fallback" class="modal-backdrop hidden">
+    <div class="modal-card card-paper">
+      <div class="modal-head">
+        <h2 id="webgl-fallback-title" data-i18n="webglErrorTitle">图形环境暂时不可用</h2>
+      </div>
+      <p id="webgl-fallback-desc" class="album-note" data-i18n="webglErrorDesc">当前浏览器未能开启 WebGL 2，或图形上下文暂时中断。请尝试点击重试，或点击右上角「在浏览器中打开」。</p>
+      <div class="modal-foot">
+        <button id="btn-webgl-retry" class="primary-btn small" data-i18n="retry">重试</button>
+      </div>
     </div>
   </div>
 

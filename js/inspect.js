@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 
 export class InspectController {
   constructor(scene, camera, renderer) {
@@ -59,23 +59,33 @@ export class InspectController {
   }
 
   captureSquareJpeg(size = 512) {
+    const prevAspect = this.camera.aspect;
+    if (Math.abs(prevAspect - 1) > 0.01) {
+      this.camera.aspect = 1;
+      this.camera.updateProjectionMatrix();
+    }
     this.renderer.render(this.scene, this.camera);
     const src = this.renderer.domElement;
+    if (Math.abs(prevAspect - 1) > 0.01) {
+      this.camera.aspect = prevAspect;
+      this.camera.updateProjectionMatrix();
+    }
     const c = document.createElement('canvas');
     c.width = size;
     c.height = size;
     const ctx = c.getContext('2d');
 
-    const minDim = Math.min(src.width, src.height);
-    const sx = (src.width - minDim) * 0.5;
-    const sy = (src.height - minDim) * 0.5;
-    ctx.drawImage(src, sx, sy, minDim, minDim, 0, 0, size, size);
+    ctx.drawImage(src, 0, 0, src.width, src.height, 0, 0, size, size);
     return c.toDataURL('image/jpeg', 0.88);
   }
 
   clearPivot() {
     while (this.pivot.children.length > 0) {
-      this.pivot.remove(this.pivot.children[0]);
+      const child = this.pivot.children[0];
+      if (typeof child.userData?.dispose === 'function') {
+        child.userData.dispose();
+      }
+      this.pivot.remove(child);
     }
   }
 
