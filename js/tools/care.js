@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 import { getScalpHeight } from '../scalp.js';
 
 export class CareTools {

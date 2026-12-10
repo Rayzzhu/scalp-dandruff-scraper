@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { partCenterX, partHalfWidth, getScalpHeight, getScalpNormal } from './scalp.js';
 import { AMOUNT_COUNTS } from './state.js';
 
@@ -437,9 +437,17 @@ export class FlakeSystem {
     }
   }
 
+  _disposePlaque(p) {
+    if (!p || !p.mesh) return;
+    this.plaquesGroup.remove(p.mesh);
+    p.mesh.material?.dispose();
+  }
+
   scrapeArea(worldPos, radius, power, speed, softness, toolType, captureChance = 0.72, dragDir = null) {
     const r2 = radius * radius;
     const softFactor = 1.0 + softness * 0.85;
+    const captured = [];
+    const scattered = [];
     const removed = [];
     let shattered = 0;
 
@@ -456,10 +464,14 @@ export class FlakeSystem {
           it.removed = true;
           this._hideInstance(mesh, i);
           const col = kind === 'fine' ? 0xfbf8f0 : 0xf4e3bd;
-          removed.push({ kind, sizeMm: kind === 'fine' ? 1.1 : 1.9, colorHex: col });
+          const entry = { kind, sizeMm: kind === 'fine' ? 1.1 : 1.9, colorHex: col };
+          removed.push(entry);
 
           if (Math.random() > captureChance) {
+            scattered.push(entry);
             this.spawnLooseDebris(new THREE.Vector3(it.x, it.y, it.z), 1, col, kind === 'fine' ? 0.14 : 0.2);
+          } else {
+            captured.push(entry);
           }
           if (kind !== 'fine' && Math.random() < 0.25) {
             this.scalp.cleanOilAt(it.x, it.z, 0.45, 0.22);
@@ -493,7 +505,7 @@ export class FlakeSystem {
 
       if (p.attached <= 0) {
         p.removed = true;
-        this.plaquesGroup.remove(p.mesh);
+        this._disposePlaque(p);
         this.scalp.clearPlaqueShadow(p.x, p.z, 0.25 + p.sizeScale * 0.35);
         this.scalp.addRednessSpot(p.x, p.z, 0.35 + p.sizeScale * 0.4, 0.45);
         this.spawnDustMotes(new THREE.Vector3(p.x, p.y, p.z), 4);
@@ -503,7 +515,9 @@ export class FlakeSystem {
           shattered++;
           this.spawnLooseDebris(new THREE.Vector3(p.x, p.y, p.z), 3, p.colorHex, 0.22);
         } else {
-          removed.push({ kind: 'plaque', sizeMm: p.sizeMm, intact: true, colorHex: p.colorHex });
+          const entry = { kind: 'plaque', sizeMm: p.sizeMm, intact: true, colorHex: p.colorHex };
+          captured.push(entry);
+          removed.push(entry);
         }
       }
     }
@@ -512,7 +526,7 @@ export class FlakeSystem {
       this.spawnDustMotes(worldPos, 2);
     }
 
-    return { removed, shattered };
+    return { captured, scattered, removed, shattered };
   }
 
   _applyPlaqueTransform(p) {
@@ -552,7 +566,7 @@ export class FlakeSystem {
     const snapLimit = (4.8 + softness * 5.0) / Math.max(0.5, plaque.hardness);
     if (speed > snapLimit && progress > 0.18 && progress < 0.88) {
       plaque.removed = true;
-      this.plaquesGroup.remove(plaque.mesh);
+      this._disposePlaque(plaque);
       this.scalp.clearPlaqueShadow(plaque.x, plaque.z, 0.35);
       this.scalp.addRednessSpot(plaque.x, plaque.z, 0.4, 0.5);
       this.spawnLooseDebris(new THREE.Vector3(plaque.x, plaque.y, plaque.z), 3, plaque.colorHex, 0.22);
@@ -561,11 +575,17 @@ export class FlakeSystem {
 
     if (progress >= 0.98) {
       plaque.removed = true;
-      this.plaquesGroup.remove(plaque.mesh);
+      const snapshot = {
+        sizeMm: plaque.sizeMm,
+        colorHex: plaque.colorHex,
+        geometry: plaque.mesh.geometry,
+        scale: plaque.mesh.scale.clone(),
+      };
+      this._disposePlaque(plaque);
       this.scalp.clearPlaqueShadow(plaque.x, plaque.z, 0.35);
       this.scalp.addRednessSpot(plaque.x, plaque.z, 0.42, 0.42);
       this.spawnDustMotes(new THREE.Vector3(plaque.x, plaque.y, plaque.z), 3);
-      return { status: 'intact', plaque };
+      return { status: 'intact', plaque: snapshot };
     }
 
     return { status: 'peeling', progress };
@@ -684,7 +704,7 @@ export class FlakeSystem {
       if (p.z < minZ || p.z > maxZ) continue;
       if (Math.abs(p.x - cxAt(p.z)) > halfWidthX) continue;
       p.removed = true;
-      this.plaquesGroup.remove(p.mesh);
+      this._disposePlaque(p);
       this.scalp.clearPlaqueShadow(p.x, p.z, 0.3);
       this.scalp.addRednessSpot(p.x, p.z, 0.35, 0.35);
       captured.push({

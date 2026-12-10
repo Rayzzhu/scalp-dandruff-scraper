@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 
 export class ScraperTool {
   constructor() {
@@ -142,21 +142,20 @@ export class ScraperTool {
 
   createWipeTrophy() {
     const g = new THREE.Group();
-    const tissue = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.6, 3.2),
-      new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.92, side: THREE.DoubleSide })
-    );
+    const tissueGeo = new THREE.PlaneGeometry(3.6, 3.2);
+    const tissueMat = new THREE.MeshStandardMaterial({ color: 0x22201e, roughness: 0.92, side: THREE.DoubleSide });
+    const tissue = new THREE.Mesh(tissueGeo, tissueMat);
     tissue.rotation.x = -Math.PI / 2;
     g.add(tissue);
 
-    const count = Math.min(200, Math.max(10, this.collected.length));
+    const mats = [tissueMat];
+    const count = Math.min(200, this.collected.length);
     for (let i = 0; i < count; i++) {
-      const src = this.collected[i % Math.max(1, this.collected.length)];
+      const src = this.collected[i];
       const col = src ? src.colorHex : 0xf2dca4;
-      const m = new THREE.Mesh(
-        this._moundGeo,
-        new THREE.MeshStandardMaterial({ color: col, roughness: 0.48 })
-      );
+      const fMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.48 });
+      mats.push(fMat);
+      const m = new THREE.Mesh(this._moundGeo, fMat);
       const spread = (Math.random() - 0.5) * 1.85;
       const lineY = (Math.random() - 0.5) * 0.48;
       const s = src && src.kind === 'plaque' ? 1.85 : 0.98;
@@ -164,6 +163,10 @@ export class ScraperTool {
       m.scale.set(s * 1.15, s * 0.42, s);
       g.add(m);
     }
+    g.userData.dispose = () => {
+      tissueGeo.dispose();
+      for (const mat of mats) mat.dispose();
+    };
     return g;
   }
 

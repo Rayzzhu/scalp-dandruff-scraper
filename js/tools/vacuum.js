@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 
 export class VacuumTool {
   constructor() {
@@ -10,9 +10,9 @@ export class VacuumTool {
     const nozzleMat = new THREE.MeshPhysicalMaterial({
       color: 0xc9d2db,
       transparent: true,
-      opacity: 0.42,
-      roughness: 0.12,
-      transmission: 0.4,
+      opacity: 0.36,
+      roughness: 0.10,
+      clearcoat: 0.9,
       side: THREE.DoubleSide,
     });
     const bodyMat = new THREE.MeshPhysicalMaterial({

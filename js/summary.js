@@ -23,9 +23,11 @@ export function buildSummaryRows(state, remainingCount) {
   const elapsed = Math.max(1000, (st.endTimeMs || Date.now()) - (st.startTimeMs || Date.now()));
   const careText = state.usedDropper && state.usedMassager
     ? t(lang, 'careDoneYes')
-    : state.usedDropper || state.usedMassager
+    : state.usedDropper
       ? t(lang, 'careDonePart')
-      : t(lang, 'careDoneNo');
+      : state.usedMassager
+        ? t(lang, 'careDoneMassager')
+        : t(lang, 'careDoneNo');
 
   return [
     [t(lang, 'statLabels.longest'), st.longestMm > 0 ? `${st.longestMm.toFixed(1)} mm` : '—'],

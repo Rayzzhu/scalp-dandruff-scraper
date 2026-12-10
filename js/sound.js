@@ -23,9 +23,14 @@ export class SoundEngine {
       this.master.connect(this.ctx.destination);
       this._createNoiseBuffer();
     }
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state !== 'running') {
       this.ctx.resume().catch(() => {});
     }
+  }
+
+  stopAllLoops() {
+    this.stopSteam();
+    this.setVacuumActive(false);
   }
 
   _createNoiseBuffer() {
@@ -52,7 +57,7 @@ export class SoundEngine {
   }
 
   _canPlay() {
-    return this.ctx && this.master && this.enabled && this.volume > 0.01;
+    return this.ctx && this.ctx.state === 'running' && this.master && this.enabled && this.volume > 0.01;
   }
 
   startSteam() {

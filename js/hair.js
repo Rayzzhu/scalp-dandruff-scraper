@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { partCenterX, partHalfWidth, getScalpHeight, getScalpNormal } from './scalp.js';
 
 function createSilkyStrandGeometry() {
@@ -191,6 +191,14 @@ export class HairSystem {
       if (Math.abs(dy) > 0.002 || Math.abs(dp) > 0.002) {
         s.bendYaw += dy * spring;
         s.bendPitch += dp * spring;
+        if (Math.abs(s.bendYaw) < 0.002 && Math.abs(targetYaw) < 0.001) s.bendYaw = 0;
+        if (Math.abs(s.bendPitch) < 0.002 && Math.abs(targetPitch) < 0.001) s.bendPitch = 0;
+        s._dirty = true;
+        needsSync = true;
+      } else if (s.bendYaw !== 0 || s.bendPitch !== 0) {
+        s.bendYaw = 0;
+        s.bendPitch = 0;
+        s._dirty = true;
         needsSync = true;
       }
     }
@@ -209,7 +217,8 @@ export class HairSystem {
 
     for (let i = 0; i < this.strands.length; i++) {
       const s = this.strands[i];
-      if (!all && Math.abs(s.bendYaw) < 0.002 && Math.abs(s.bendPitch) < 0.002) continue;
+      if (!all && !s._dirty) continue;
+      s._dirty = false;
 
       qNorm.setFromUnitVectors(this._up, s.normal);
       qYaw.setFromAxisAngle(axisY, s.baseYaw + s.bendYaw);

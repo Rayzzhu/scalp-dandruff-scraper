@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 import { partCenterX, getScalpHeight } from '../scalp.js';
 
 export class StripTool {
@@ -84,6 +84,13 @@ export class StripTool {
   hide() {
     this.group.visible = false;
     this.state = 'idle';
+    this._onComplete = null;
+    this.clearCaptured();
+  }
+
+  isNearPullTab(worldPos) {
+    if (!this.group.visible || !worldPos) return false;
+    return worldPos.distanceTo(this.tabGroup.position) <= 1.85;
   }
 
   clearCaptured() {
@@ -232,17 +239,15 @@ export class StripTool {
     }
     stripGeo.computeVertexNormals();
 
-    const strip = new THREE.Mesh(
-      stripGeo,
-      new THREE.MeshStandardMaterial({ color: 0x2f2b28, roughness: 0.86, side: THREE.DoubleSide })
-    );
+    const stripMat = new THREE.MeshStandardMaterial({ color: 0x2f2b28, roughness: 0.86, side: THREE.DoubleSide });
+    const strip = new THREE.Mesh(stripGeo, stripMat);
     g.add(strip);
 
+    const mats = [stripMat];
     for (const it of this.capturedItems.slice(0, 260)) {
-      const m = new THREE.Mesh(
-        this._flakeGeo,
-        new THREE.MeshStandardMaterial({ color: it.colorHex || 0xf4e8c6, roughness: 0.72 })
-      );
+      const fMat = new THREE.MeshStandardMaterial({ color: it.colorHex || 0xf4e8c6, roughness: 0.72 });
+      mats.push(fMat);
+      const m = new THREE.Mesh(this._flakeGeo, fMat);
       const s = it.kind === 'plaque' ? 1.95 : it.kind === 'clump' ? 1.25 : 0.78;
       const z = it.localZ;
       const normZ = z / this.halfLen;
@@ -253,6 +258,10 @@ export class StripTool {
       m.rotation.set(Math.random() * 2, Math.random() * 3, Math.random() * 2);
       g.add(m);
     }
+    g.userData.dispose = () => {
+      stripGeo.dispose();
+      for (const mat of mats) mat.dispose();
+    };
     return g;
   }
 }

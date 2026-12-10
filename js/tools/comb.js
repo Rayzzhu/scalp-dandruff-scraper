@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 
 function createClothRibTexture() {
   const c = document.createElement('canvas');
@@ -128,27 +128,25 @@ export class CombTool {
       pos.setY(i, 0.032 * Math.sin(x * 1.9) * Math.cos(z * 1.5));
     }
     clothGeo.computeVertexNormals();
-    const cloth = new THREE.Mesh(
-      clothGeo,
-      new THREE.MeshStandardMaterial({
-        map: this._clothTex,
-        bumpMap: this._clothTex,
-        bumpScale: 0.02,
-        roughness: 0.92,
-      })
-    );
+    const clothMat = new THREE.MeshStandardMaterial({
+      map: this._clothTex,
+      bumpMap: this._clothTex,
+      bumpScale: 0.02,
+      roughness: 0.92,
+    });
+    const cloth = new THREE.Mesh(clothGeo, clothMat);
     g.add(cloth);
 
-    const count = Math.min(260, Math.max(12, this.collected.length || 0));
+    const extraMats = [clothMat];
+    const count = Math.min(260, this.collected.length);
     for (let i = 0; i < count; i++) {
-      const src = this.collected[i % Math.max(1, this.collected.length)];
+      const src = this.collected[i];
       const col = src ? src.colorHex : 0xf6eedb;
       const kind = src ? src.kind : 'fine';
       const s = kind === 'plaque' ? 2.15 : kind === 'clump' ? 1.38 : 0.85;
-      const m = new THREE.Mesh(
-        this._flakeGeo,
-        new THREE.MeshStandardMaterial({ color: col, roughness: 0.84 })
-      );
+      const fMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.84 });
+      extraMats.push(fMat);
+      const m = new THREE.Mesh(this._flakeGeo, fMat);
       const ang = Math.random() * Math.PI * 2;
       const r = Math.pow(Math.random(), 0.65) * 1.35;
       m.position.set(Math.cos(ang) * r, 0.045 + Math.random() * 0.04, Math.sin(ang) * r * 0.85);
@@ -156,6 +154,10 @@ export class CombTool {
       m.rotation.set(Math.random() * 2, Math.random() * 6, Math.random() * 2);
       g.add(m);
     }
+    g.userData.dispose = () => {
+      clothGeo.dispose();
+      for (const mat of extraMats) mat.dispose();
+    };
     return g;
   }
 
