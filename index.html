@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>头皮屑刮除 | Scalp Dandruff Scraper</title>
+  <meta name="description" content="头皮微距清理模拟 · 3D 护理解压小游戏" />
+  <meta name="theme-color" content="#D6D0C6" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="头皮屑刮除" />
+  <meta property="og:title" content="头皮屑刮除 · 3D 微距解压模拟" />
+  <meta property="og:description" content="热敷软化、6种去屑工具、3D特写与头皮精华护理，手机直接打开畅玩。" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500&family=Zen+Kaku+Gothic+New:wght@300;400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <!-- Start Screen -->
+  <section id="start-screen" class="screen active">
+    <div class="start-top">
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button class="lang-btn active" data-lang="zh">简体中文</button>
+        <button class="lang-btn" data-lang="ja">日本語</button>
+        <button class="lang-btn" data-lang="en">English</button>
+      </div>
+      <button id="btn-start-album" class="pill-btn subtle" data-i18n="album">相册</button>
+    </div>
+
+    <div class="start-body">
+      <div class="title-col">
+        <h1 id="main-title" class="editorial-title" data-i18n="title">头皮屑刮除</h1>
+        <p class="subtitle" data-i18n="subtitle">头皮微距清理模拟</p>
+      </div>
+
+      <div class="start-panel card-paper">
+        <div class="steps-row" id="start-steps">
+          <div class="step-chip"><span class="step-num">01</span><span data-i18n="step1">热敷软化</span></div>
+          <div class="step-chip"><span class="step-num">02</span><span data-i18n="step2">多工具刮除</span></div>
+          <div class="step-chip"><span class="step-num">03</span><span data-i18n="step3">查看与收藏</span></div>
+          <div class="step-chip"><span class="step-num">04</span><span data-i18n="step4">精华舒缓护理</span></div>
+        </div>
+
+        <p class="hint-text" data-i18n="controlHint">单指/左键操作工具 · 双指/滚轮缩放 · 转动头部切换视角</p>
+
+        <div class="selector-block">
+          <div class="selector-label" data-i18n="clientLabel">客人头皮</div>
+          <div class="chip-grid" id="preset-grid">
+            <button class="choice-chip active" data-preset="coder" data-i18n="presetCoder">熬夜程序员</button>
+            <button class="choice-chip" data-preset="dry" data-i18n="presetDry">干燥换季肌</button>
+            <button class="choice-chip" data-preset="oily3d" data-i18n="presetOily">三天没洗头</button>
+            <button class="choice-chip" data-preset="extreme" data-i18n="presetExtreme">极度重度头屑</button>
+          </div>
+        </div>
+
+        <div class="selector-block">
+          <div class="selector-label" data-i18n="amountLabel">头屑密度</div>
+          <div class="chip-grid" id="amount-grid">
+            <button class="choice-chip" data-amount="few" data-i18n="amtFew">少量</button>
+            <button class="choice-chip active" data-amount="regular" data-i18n="amtRegular">标准</button>
+            <button class="choice-chip" data-amount="many" data-i18n="amtMany">偏多</button>
+            <button class="choice-chip" data-amount="dense" data-i18n="amtDense">重度 (1200+)</button>
+          </div>
+        </div>
+
+        <div class="start-actions">
+          <button id="btn-start" class="primary-btn" data-i18n="startBtn">开始体验</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="hud hidden">
+    <div class="hud-top">
+      <div class="hud-top-left">
+        <div class="hud-brand" data-i18n="title">头皮屑刮除</div>
+        <div class="counters">
+          <span class="counter-item"><span data-i18n="left">剩余</span> <strong id="cnt-left">0</strong></span>
+          <span class="counter-sep">/</span>
+          <span class="counter-item"><span data-i18n="out">已除</span> <strong id="cnt-out">0</strong></span>
+        </div>
+        <div id="longest-toast" class="toast-pill hidden"></div>
+        <div class="left-actions">
+          <button id="btn-orbit" class="pill-btn" data-i18n="turnHead">转动头部</button>
+          <button id="btn-reset-cam" class="pill-btn subtle hidden" data-i18n="resetCam">回正</button>
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <div id="phase-badge" class="phase-pill hidden"></div>
+        <div id="tool-controls" class="tool-controls hidden">
+          <button id="btn-swap" class="pill-btn active-tool-btn">
+            <span data-i18n="switchTools">切换工具</span> · <span id="active-tool-name">密齿刮屑梳</span>
+          </button>
+          <div id="sub-controls" class="sub-controls"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 1 Steam Bar -->
+    <div id="steam-panel" class="steam-panel card-paper hidden">
+      <div class="steam-header">
+        <span data-i18n="steamingTitle">热毛巾敷压软化中</span>
+        <span id="steam-pct">0%</span>
+      </div>
+      <div class="sbar"><div id="sfill" class="sfill"></div></div>
+      <p class="steam-desc" data-i18n="steamingDesc">温热蒸汽正在软化顽固油脂与厚块头屑，便于整片剥离。</p>
+      <button id="btn-remove-towel" class="primary-btn small" data-i18n="removeTowel">揭开毛巾</button>
+    </div>
+
+    <!-- Phase 3 Care Bar -->
+    <div id="care-panel" class="care-panel card-paper hidden">
+      <div class="care-row">
+        <span id="care-step-label" data-i18n="careStep1">步骤 1/2 · 涂抹头皮精华</span>
+        <strong id="care-pct">0%</strong>
+      </div>
+      <div class="sbar"><div id="care-fill" class="sfill"></div></div>
+      <div class="care-actions">
+        <button id="btn-care-next" class="pill-btn" data-i18n="toMassager">换硅胶按摩梳</button>
+        <button id="btn-care-done" class="primary-btn small hidden" data-i18n="finishCare">完成护理</button>
+      </div>
+    </div>
+
+    <!-- Tool Drawer -->
+    <div id="tool-drawer" class="tool-drawer card-paper hidden">
+      <div class="drawer-head">
+        <span data-i18n="selectTool">选择工具</span>
+        <button id="btn-close-drawer" class="icon-close">✕</button>
+      </div>
+      <div class="tool-grid" id="tool-grid"></div>
+    </div>
+
+    <!-- Bottom Bar -->
+    <div class="hud-bottom">
+      <div class="bottom-bar card-paper">
+        <button id="btn-hide-hud" class="bar-btn" data-i18n="hidePanel">隐藏面板</button>
+        <button id="btn-settings" class="bar-btn" data-i18n="settings">设置</button>
+        <button id="btn-to-care" class="bar-btn accent hidden" data-i18n="toCare">去护理</button>
+        <button id="btn-sound" class="bar-btn" data-i18n="soundOn">声音 开</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimal Restore Button when HUD hidden -->
+  <button id="btn-show-hud" class="pill-btn show-hud-btn hidden" data-i18n="showPanel">显示面板</button>
+
+  <!-- Inspection Overlay -->
+  <div id="inspect-overlay" class="inspect-overlay hidden">
+    <div class="inspect-top card-paper">
+      <div>
+        <div id="inspect-title" class="inspect-title">工具战利品查看</div>
+        <div id="inspect-sub" class="inspect-sub">拖动 360° 旋转查看细节 · 已自动存入相册</div>
+      </div>
+      <button id="btn-inspect-close" class="primary-btn small" data-i18n="close">关闭</button>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-card card-paper">
+      <div class="modal-head">
+        <h2 data-i18n="settings">设置</h2>
+        <button id="btn-close-settings" class="icon-close">✕</button>
+      </div>
+      <div class="tabs" id="settings-tabs">
+        <button class="tab-btn active" data-tab="tools" data-i18n="tabs.tools">工具</button>
+        <button class="tab-btn" data-tab="visuals" data-i18n="tabs.visuals">画面</button>
+        <button class="tab-btn" data-tab="scalp" data-i18n="tabs.scalp">头皮与头屑</button>
+        <button class="tab-btn" data-tab="sound" data-i18n="tabs.sound">声音</button>
+        <button class="tab-btn" data-tab="display" data-i18n="tabs.display">显示</button>
+      </div>
+      <div id="settings-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <button id="btn-refill" class="pill-btn" data-i18n="refill">重填头屑</button>
+        <button id="btn-reset-settings" class="pill-btn subtle" data-i18n="resetDefaults">恢复默认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Album Modal -->
+  <div id="album-modal" class="modal-backdrop hidden">
+    <div class="modal-card card-paper album-card">
+      <div class="modal-head">
+        <h2 data-i18n="album">相册</h2>
+        <button id="btn-close-album" class="icon-close">✕</button>
+      </div>
+      <p class="album-note" data-i18n="albumNote">每次查看用过的工具、黑布拍落碎屑或揭下的粘贴条时，都会自动保存 1 张照片（本机最多保留最新 12 张）。</p>
+      <div id="album-grid" class="album-grid"></div>
+      <div id="album-zoom" class="album-zoom hidden">
+        <img id="album-zoom-img" alt="Album Snapshot" />
+        <div class="album-zoom-meta">
+          <span id="album-zoom-caption"></span>
+          <button id="btn-album-zoom-close" class="pill-btn small" data-i18n="close">关闭</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-album-clear" class="pill-btn subtle" data-i18n="deleteAll">全部删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ending Summary Card -->
+  <section id="summary-screen" class="screen summary-screen">
+    <div class="summary-card card-paper">
+      <div class="summary-header">
+        <span class="summary-title" data-i18n="title">头皮屑刮除</span>
+        <span id="sum-client" class="summary-client">熬夜程序员的头皮</span>
+      </div>
+
+      <div class="ba-grid">
+        <figure class="ba-fig">
+          <img id="sum-before-img" alt="Before" />
+          <figcaption data-i18n="before">清理前</figcaption>
+        </figure>
+        <figure class="ba-fig">
+          <img id="sum-after-img" alt="After" />
+          <figcaption data-i18n="after">清理后</figcaption>
+        </figure>
+      </div>
+
+      <div class="summary-main">
+        <div class="trophy-box">
+          <img id="sum-trophy-img" alt="Trophy" />
+          <div id="sum-trophy-label" class="trophy-caption" data-i18n="trophyLabel">战利品特写</div>
+        </div>
+        <div class="stats-box">
+          <div class="hero-stat-label" data-i18n="flakesRemoved">已清除头屑</div>
+          <div id="sum-total-out" class="hero-stat-num">0</div>
+          <dl id="sum-stats-list" class="stats-list"></dl>
+        </div>
+      </div>
+
+      <div class="summary-actions">
+        <button id="btn-save-card" class="primary-btn" data-i18n="saveImage">保存结果图</button>
+        <button id="btn-sum-album" class="pill-btn" data-i18n="album">相册</button>
+        <button id="btn-play-again" class="pill-btn" data-i18n="playAgain">再来一次</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Mobile Long-Press Save Image Modal -->
+  <div id="save-preview-modal" class="modal-backdrop hidden">
+    <div class="modal-card card-paper save-preview-card">
+      <div class="modal-head">
+        <h2 data-i18n="saveImage">保存结果图</h2>
+        <button id="btn-close-save-preview" class="icon-close">✕</button>
+      </div>
+      <p class="album-note" data-i18n="longPressSaveHint">长按下方图片即可保存到手机相册或转发给朋友</p>
+      <img id="save-preview-img" class="save-preview-img" alt="Result Card" />
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

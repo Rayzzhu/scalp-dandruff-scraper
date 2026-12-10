@@ -1,0 +1,96 @@
+import * as THREE from 'three';
+
+export class TweezersTool {
+  constructor() {
+    this.group = new THREE.Group();
+    this.group.visible = false;
+    this.model = new THREE.Group();
+    this.group.add(this.model);
+
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e5ea,
+      roughness: 0.16,
+      metalness: 0.92,
+    });
+    const gripMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3530,
+      roughness: 0.45,
+      metalness: 0.4,
+    });
+
+    // Tapered surgical stainless arms with fine angled tips
+    const armGeo = new THREE.BoxGeometry(0.048, 1.95, 0.12);
+    const tipGeo = new THREE.BoxGeometry(0.032, 0.36, 0.085);
+
+    this.armL = new THREE.Group();
+    this.armR = new THREE.Group();
+
+    const bodyL = new THREE.Mesh(armGeo, steelMat);
+    bodyL.position.set(0, 1.24, 0);
+    const tipL = new THREE.Mesh(tipGeo, steelMat);
+    tipL.position.set(0.02, 0.17, -0.05);
+    tipL.rotation.x = 0.28;
+    this.armL.add(bodyL, tipL);
+
+    const bodyR = new THREE.Mesh(armGeo, steelMat);
+    bodyR.position.set(0, 1.24, 0);
+    const tipR = new THREE.Mesh(tipGeo, steelMat);
+    tipR.position.set(-0.02, 0.17, -0.05);
+    tipR.rotation.x = 0.28;
+    this.armR.add(bodyR, tipR);
+
+    this.armL.position.set(-0.09, 0, 0);
+    this.armR.position.set(0.09, 0, 0);
+    this.model.add(this.armL, this.armR);
+
+    // Subtle dark grip sleeve + end cap
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.45, 16), gripMat);
+    sleeve.scale.set(1.2, 1, 0.85);
+    sleeve.position.set(0, 1.55, 0);
+    this.model.add(sleeve);
+
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.28, 14), steelMat);
+    cap.position.set(0, 2.25, 0);
+    this.model.add(cap);
+
+    this.heldMesh = null;
+    this.model.rotation.set(-0.32, 0, 0.18);
+  }
+
+  setPinch(closed) {
+    const spread = closed ? 0.032 : 0.105;
+    this.armL.position.x = -spread;
+    this.armR.position.x = spread;
+    this.armL.rotation.z = closed ? -0.025 : -0.05;
+    this.armR.rotation.z = closed ? 0.025 : 0.05;
+  }
+
+  holdPlaque(plaque) {
+    this.releaseHeld();
+    if (!plaque) return;
+    const m = plaque.mesh.clone();
+    m.position.set(0, 0.03, -0.08);
+    m.rotation.set(0.35, 0.2, 0.15);
+    this.model.add(m);
+    this.heldMesh = m;
+    setTimeout(() => this.releaseHeld(), 950);
+  }
+
+  releaseHeld() {
+    if (this.heldMesh) {
+      this.model.remove(this.heldMesh);
+      this.heldMesh = null;
+    }
+  }
+
+  createInspectClone() {
+    return this.model.clone();
+  }
+
+  setAt(pos, normal, pinching) {
+    this.group.position.copy(pos).addScaledVector(normal, pinching ? 0.02 : 0.25);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+    this.group.quaternion.copy(q);
+    this.setPinch(pinching);
+  }
+}

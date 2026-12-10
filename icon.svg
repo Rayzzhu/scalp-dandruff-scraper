@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="#ECE8E1"/>
+  <rect x="14" y="14" width="228" height="228" rx="44" fill="none" stroke="#8A6A52" stroke-opacity="0.28" stroke-width="4"/>
+  <!-- Minimalist Japanese spa comb motif -->
+  <g transform="translate(128,128) rotate(-22) translate(-128,-128)">
+    <rect x="52" y="74" width="152" height="24" rx="10" fill="#2A2521"/>
+    <rect x="116" y="34" width="24" height="46" rx="10" fill="#2A2521"/>
+    <rect x="64" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="82" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="100" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="118" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="136" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="154" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="172" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+    <rect x="190" y="98" width="8" height="72" rx="4" fill="#8A6A52"/>
+  </g>
+</svg>

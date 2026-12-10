@@ -1,0 +1,1304 @@
+import * as THREE from 'three';
+import { t } from './i18n.js';
+import { CLIENT_PRESETS, DEFAULT_SETTINGS, createInitialState } from './state.js';
+import { ScalpSystem, getScalpHeight, getScalpNormal } from './scalp.js';
+import { HairSystem } from './hair.js';
+import { FlakeSystem } from './flakes.js';
+import { SoundEngine } from './sound.js';
+import { TowelTool } from './tools/towel.js';
+import { CombTool } from './tools/comb.js';
+import { ScraperTool } from './tools/scraper.js';
+import { TweezersTool } from './tools/tweezers.js';
+import { VacuumTool } from './tools/vacuum.js';
+import { StripTool } from './tools/strip.js';
+import { BrushTool } from './tools/brush.js';
+import { CareTools } from './tools/care.js';
+import { InspectController } from './inspect.js';
+import { AlbumStore } from './album.js';
+import { populateSummary, downloadSummaryImage } from './summary.js';
+
+const TOOL_ORDER = ['comb', 'scraper', 'tweezers', 'vacuum', 'strip', 'brush'];
+
+function buildStudioEnvironment(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0xd8d2c7);
+
+  const boxMat = (col, em) => new THREE.MeshBasicMaterial({ color: col });
+  const topLight = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), boxMat(0xfffaf0));
+  topLight.position.set(0, 8, 0);
+  topLight.rotation.x = Math.PI / 2;
+
+  const sideL = new THREE.Mesh(new THREE.PlaneGeometry(12, 10), boxMat(0xf5e8d8));
+  sideL.position.set(-8, 2, 0);
+  sideL.rotation.y = Math.PI / 2;
+
+  const sideR = new THREE.Mesh(new THREE.PlaneGeometry(12, 10), boxMat(0xe8eef5));
+  sideR.position.set(8, 2, 0);
+  sideR.rotation.y = -Math.PI / 2;
+
+  envScene.add(topLight, sideL, sideR);
+  const rt = pmrem.fromScene(envScene, 0.04);
+  pmrem.dispose();
+  return rt.texture;
+}
+
+class ScalpApp {
+  constructor() {
+    this.state = createInitialState();
+    this.album = new AlbumStore();
+    this.sound = new SoundEngine();
+
+    const isMobileViewport = window.innerWidth < 768 || (navigator.maxTouchPoints || 0) > 0;
+    this.canvas = document.getElementById('c');
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.75 : 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0xd6d0c6);
+    this.scene.environment = buildStudioEnvironment(this.renderer);
+
+    this.camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 100);
+    this.camTarget = new THREE.Vector3(0, 1.35, 0.1);
+    this.camYaw = 0.08;
+    this.camPitch = 0.62; // elevation from vertical
+    this.camDist = this._getDefaultCamDist();
+    this._updateCameraProjection();
+    this._updateCamera();
+
+    // Studio 3-point raking lighting for crisp macro hair, skin, and flake relief
+    const hemi = new THREE.HemisphereLight(0xfff9f0, 0xb8a898, 0.78);
+    this.scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xfff4e8, 1.85);
+    key.position.set(6.2, 7.2, 4.2);
+    key.castShadow = true;
+    const shadowRes = isMobileViewport ? 1024 : 2048;
+    key.shadow.mapSize.set(shadowRes, shadowRes);
+    key.shadow.bias = -0.0004;
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 25;
+    key.shadow.camera.left = -7;
+    key.shadow.camera.right = 7;
+    key.shadow.camera.top = 7;
+    key.shadow.camera.bottom = -7;
+    this.scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0xeef5ff, 0.78);
+    rim.position.set(-5.5, 4.5, -5.2);
+    this.scene.add(rim);
+
+    // Core 3D world container (hidden during 3D trophy inspection)
+    this.worldGroup = new THREE.Group();
+    this.scene.add(this.worldGroup);
+
+    this.scalp = new ScalpSystem();
+    this.hair = new HairSystem();
+    this.flakes = new FlakeSystem(this.scalp);
+    this.worldGroup.add(this.scalp.group, this.hair.group, this.flakes.group);
+
+    // Tools
+    this.towel = new TowelTool();
+    this.comb = new CombTool();
+    this.scraper = new ScraperTool();
+    this.tweezers = new TweezersTool();
+    this.vacuum = new VacuumTool();
+    this.strip = new StripTool(this.flakes);
+    this.brush = new BrushTool();
+    this.care = new CareTools();
+    this.worldGroup.add(
+      this.towel.group,
+      this.comb.group,
+      this.scraper.group,
+      this.tweezers.group,
+      this.vacuum.group,
+      this.strip.group,
+      this.brush.group,
+      this.care.group
+    );
+
+    this.inspect = new InspectController(this.scene, this.camera, this.renderer);
+
+    // Pointer & interaction state
+    this.raycaster = new THREE.Raycaster();
+    this.ndc = new THREE.Vector2();
+    this.pointers = new Map();
+    this.isDown = false;
+    this.isRightOrbit = false;
+    this.lastHit = new THREE.Vector3(0, getScalpHeight(0, 0), 0);
+    this.lastHitNormal = getScalpNormal(0, 0);
+    this.prevHit = null;
+    this.lastPtr = { x: 0, y: 0 };
+    this.grabbedPlaque = null;
+    this.grabStartPos = new THREE.Vector3();
+    this.stripDragStartY = 0;
+    this.careConfirmTimer = null;
+    this.careConfirming = false;
+    this.toastTimer = null;
+    this.steamElapsed = 0;
+    this.activeSettingsTab = 'tools';
+    this._lastHudCounterAt = 0;
+    this._lastDropAt = 0;
+
+    this._buildPreviewWorld();
+    this._bindUI();
+    this._bindCanvas();
+    this.applyLanguage(this.state.lang);
+
+    this._lastFrame = performance.now();
+    this._loop = this._loop.bind(this);
+    requestAnimationFrame(this._loop);
+
+    window.addEventListener('resize', () => this._onResize());
+  }
+
+  _buildPreviewWorld() {
+    const preset = CLIENT_PRESETS[this.state.presetId];
+    this.scalp.reset(preset, this.state.settings);
+    this.hair.build(this.state.settings.quality);
+    const total = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    this.state.stats.totalInitial = total;
+    this._updateCounters(total);
+  }
+
+  _updateCamera() {
+    const r = this.camDist;
+    const sinP = Math.sin(this.camPitch);
+    const cosP = Math.cos(this.camPitch);
+    const x = this.camTarget.x + r * sinP * Math.sin(this.camYaw);
+    const y = this.camTarget.y + r * cosP;
+    const z = this.camTarget.z + r * sinP * Math.cos(this.camYaw);
+    this.camera.position.set(x, y, z);
+    this.camera.lookAt(this.camTarget);
+  }
+
+  _getDefaultCamDist() {
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    if (aspect < 0.85) {
+      return THREE.MathUtils.clamp(11.2 + (0.85 - aspect) * 6.8, 12.6, 14.4);
+    }
+    return 11.2;
+  }
+
+  _updateCameraProjection() {
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    this.camera.fov = aspect < 0.85 ? 46 : 40;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  _resetCamera() {
+    this.camYaw = 0.08;
+    this.camPitch = 0.62;
+    this.camDist = this._getDefaultCamDist();
+    this._updateCamera();
+  }
+
+  _onResize() {
+    this._updateCameraProjection();
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  _bindUI() {
+    // Language switch on start screen
+    document.querySelectorAll('.lang-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.applyLanguage(btn.dataset.lang);
+      });
+    });
+
+    // Preset chips
+    document.querySelectorAll('#preset-grid .choice-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        document.querySelectorAll('#preset-grid .choice-chip').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active');
+        this.state.presetId = chip.dataset.preset;
+        const p = CLIENT_PRESETS[this.state.presetId];
+        Object.assign(this.state.settings, {
+          oilSheen: p.oilSheen,
+          redness: p.redness,
+          flakeColor: p.flakeColor,
+          flakeSize: p.flakeSize,
+          hardness: p.hardness,
+        });
+        this._buildPreviewWorld();
+      });
+    });
+
+    // Amount chips
+    document.querySelectorAll('#amount-grid .choice-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        document.querySelectorAll('#amount-grid .choice-chip').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active');
+        this.state.amountId = chip.dataset.amount;
+        this._buildPreviewWorld();
+      });
+    });
+
+    // Start button
+    document.getElementById('btn-start').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.startSession();
+    });
+
+    // Album open/close
+    document.getElementById('btn-start-album').addEventListener('click', () => this.openAlbum());
+    document.getElementById('btn-sum-album').addEventListener('click', () => this.openAlbum());
+    document.getElementById('btn-close-album').addEventListener('click', () => {
+      document.getElementById('album-modal').classList.add('hidden');
+      document.getElementById('album-zoom').classList.add('hidden');
+    });
+    document.getElementById('btn-album-zoom-close').addEventListener('click', () => {
+      document.getElementById('album-zoom').classList.add('hidden');
+    });
+    document.getElementById('btn-album-clear').addEventListener('click', () => {
+      this.album.clear();
+      this.renderAlbumGrid();
+    });
+
+    // Phase 1 Remove Towel
+    document.getElementById('btn-remove-towel').addEventListener('click', () => {
+      this.sound.playClick();
+      this.finishSteamPhase();
+    });
+
+    // Orbit toggle & Reset cam
+    document.getElementById('btn-orbit').addEventListener('click', () => {
+      this.sound.playClick();
+      this.state.orbitMode = !this.state.orbitMode;
+      this._syncOrbitUI();
+    });
+    document.getElementById('btn-reset-cam').addEventListener('click', () => {
+      this.sound.playClick();
+      this._resetCamera();
+    });
+
+    // Tool drawer
+    document.getElementById('btn-swap').addEventListener('click', () => {
+      this.sound.playClick();
+      document.getElementById('tool-drawer').classList.toggle('hidden');
+    });
+    document.getElementById('btn-close-drawer').addEventListener('click', () => {
+      document.getElementById('tool-drawer').classList.add('hidden');
+    });
+
+    // Bottom bar
+    document.getElementById('btn-hide-hud').addEventListener('click', () => {
+      this.state.hudHidden = true;
+      document.getElementById('hud').classList.add('hidden');
+      document.getElementById('btn-show-hud').classList.remove('hidden');
+    });
+    document.getElementById('btn-show-hud').addEventListener('click', () => {
+      this.state.hudHidden = false;
+      document.getElementById('hud').classList.remove('hidden');
+      document.getElementById('btn-show-hud').classList.add('hidden');
+    });
+
+    document.getElementById('btn-sound').addEventListener('click', () => {
+      this.sound.unlock();
+      this.state.soundEnabled = !this.state.soundEnabled;
+      this.sound.setConfig({ enabled: this.state.soundEnabled });
+      this._syncSoundButton();
+    });
+
+    // Settings modal
+    document.getElementById('btn-settings').addEventListener('click', () => {
+      this.sound.playClick();
+      this.renderSettingsBody();
+      document.getElementById('settings-modal').classList.remove('hidden');
+    });
+    document.getElementById('btn-close-settings').addEventListener('click', () => {
+      document.getElementById('settings-modal').classList.add('hidden');
+    });
+    document.querySelectorAll('#settings-tabs .tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#settings-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.activeSettingsTab = btn.dataset.tab;
+        this.renderSettingsBody();
+      });
+    });
+    document.getElementById('btn-refill').addEventListener('click', () => {
+      this.sound.playClick();
+      this._refillFlakes();
+      document.getElementById('settings-modal').classList.add('hidden');
+    });
+    document.getElementById('btn-reset-settings').addEventListener('click', () => {
+      this.sound.playClick();
+      this.state.settings = { ...DEFAULT_SETTINGS };
+      const p = CLIENT_PRESETS[this.state.presetId];
+      this.state.settings.oilSheen = p.oilSheen;
+      this.state.settings.redness = p.redness;
+      this.state.settings.flakeColor = p.flakeColor;
+      this.state.settings.flakeSize = p.flakeSize;
+      this.state.settings.hardness = p.hardness;
+      this.sound.setConfig({ volume: this.state.settings.volume, style: this.state.settings.soundStyle });
+      this.scalp.applyVisualSettings(this.state.settings);
+      this.renderSettingsBody();
+    });
+
+    // To Care (double-tap confirmation)
+    const toCareBtn = document.getElementById('btn-to-care');
+    toCareBtn.addEventListener('click', () => {
+      this.sound.playClick();
+      if (!this.careConfirming) {
+        this.careConfirming = true;
+        toCareBtn.classList.add('confirming');
+        toCareBtn.textContent = t(this.state.lang, 'tapAgain');
+        clearTimeout(this.careConfirmTimer);
+        this.careConfirmTimer = setTimeout(() => {
+          this.careConfirming = false;
+          toCareBtn.classList.remove('confirming');
+          toCareBtn.textContent = t(this.state.lang, 'toCare');
+        }, 2500);
+      } else {
+        this.careConfirming = false;
+        clearTimeout(this.careConfirmTimer);
+        toCareBtn.classList.remove('confirming');
+        toCareBtn.textContent = t(this.state.lang, 'toCare');
+        this.startCarePhase();
+      }
+    });
+
+    // Phase 3 Care buttons
+    document.getElementById('btn-care-next').addEventListener('click', () => {
+      this.sound.playClick();
+      this.state.careStep = this.state.careStep === 'dropper' ? 'massager' : 'dropper';
+      this.care.setStep(this.state.careStep);
+      this._syncCareUI();
+    });
+    document.getElementById('btn-care-done').addEventListener('click', () => {
+      this.sound.playClick();
+      this.finishSession();
+    });
+
+    // Inspect close
+    document.getElementById('btn-inspect-close').addEventListener('click', () => {
+      this.sound.playClick();
+      this.closeInspection();
+    });
+
+    // Summary actions
+    document.getElementById('btn-save-card').addEventListener('click', () => {
+      this.sound.playClick();
+      downloadSummaryImage(this.state, this.flakes.getRemainingCount());
+    });
+    document.getElementById('btn-play-again').addEventListener('click', () => {
+      this.sound.playClick();
+      this.returnToStart();
+    });
+    document.getElementById('btn-close-save-preview').addEventListener('click', () => {
+      document.getElementById('save-preview-modal').classList.add('hidden');
+    });
+  }
+
+  _bindCanvas() {
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('touchstart', () => this.sound.unlock(), { passive: true, once: true });
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.sound.unlock();
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.canvas.setPointerCapture(e.pointerId);
+      this.lastPtr = { x: e.clientX, y: e.clientY };
+
+      if (this.inspect.active) {
+        this.isDown = true;
+        return;
+      }
+      if (this.state.phase !== 'extract' && this.state.phase !== 'care') return;
+
+      if (e.button === 2 || this.state.orbitMode || this.pointers.size >= 2) {
+        this.isRightOrbit = true;
+        this.isDown = true;
+        return;
+      }
+
+      this.isDown = true;
+      this.isRightOrbit = false;
+      const hit = this._raycastScalp(e.clientX, e.clientY);
+      if (hit) {
+        this.lastHit.copy(hit.point);
+        this.lastHitNormal.copy(getScalpNormal(hit.point.x, hit.point.z));
+        this.prevHit = hit.point.clone();
+        this.stripDragStartY = e.clientY;
+        this._handleToolDown(hit.point);
+      }
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      const prevPtr = this.pointers.get(e.pointerId);
+      if (this.pointers.has(e.pointerId)) {
+        this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (this.inspect.active && this.isDown) {
+        this.inspect.rotateBy(e.clientX - this.lastPtr.x, e.clientY - this.lastPtr.y);
+        this.lastPtr = { x: e.clientX, y: e.clientY };
+        return;
+      }
+
+      if (this.pointers.size === 2 && prevPtr) {
+        // Two-finger pinch zoom
+        const pts = Array.from(this.pointers.values());
+        const distNow = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (this._lastPinchDist) {
+          const delta = distNow - this._lastPinchDist;
+          this.camDist = THREE.MathUtils.clamp(this.camDist - delta * 0.025, 5.2, 16.5);
+          this._updateCamera();
+        }
+        this._lastPinchDist = distNow;
+        return;
+      }
+      this._lastPinchDist = 0;
+
+      if (this.isDown && (this.isRightOrbit || this.state.orbitMode)) {
+        const dx = e.clientX - this.lastPtr.x;
+        const dy = e.clientY - this.lastPtr.y;
+        this.camYaw -= dx * 0.008;
+        this.camPitch = THREE.MathUtils.clamp(this.camPitch - dy * 0.007, 0.14, 1.32);
+        this._updateCamera();
+        this.lastPtr = { x: e.clientX, y: e.clientY };
+        return;
+      }
+
+      const hit = this._raycastScalp(e.clientX, e.clientY);
+      if (hit) {
+        this.lastHit.copy(hit.point);
+        this.lastHitNormal.copy(getScalpNormal(hit.point.x, hit.point.z));
+        if (this.isDown && !this.isRightOrbit) {
+          this._handleToolMove(hit.point, e.clientY);
+        }
+        this.prevHit = hit.point.clone();
+      }
+      this.lastPtr = { x: e.clientX, y: e.clientY };
+    });
+
+    const endPtr = (e) => {
+      this.pointers.delete(e.pointerId);
+      if (this.pointers.size < 2) this._lastPinchDist = 0;
+      if (this.pointers.size === 0) {
+        this.isDown = false;
+        this.isRightOrbit = false;
+        this.grabbedPlaque = null;
+        this.prevHit = null;
+        this.hair.setDeflection(null, false);
+        this.sound.setVacuumActive(false);
+      }
+    };
+    this.canvas.addEventListener('pointerup', endPtr);
+    this.canvas.addEventListener('pointercancel', endPtr);
+
+    this.canvas.addEventListener('wheel', (e) => {
+      if (this.state.phase === 'start' || this.state.phase === 'summary') return;
+      e.preventDefault();
+      this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.008, 5.2, 16.5);
+      this._updateCamera();
+    }, { passive: false });
+  }
+
+  _raycastScalp(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const hits = this.raycaster.intersectObject(this.scalp.mesh, false);
+    return hits.length > 0 ? hits[0] : null;
+  }
+
+  _handleToolDown(point) {
+    if (this.state.phase === 'care') {
+      if (this.state.careStep === 'dropper') {
+        this._dropSerum(point);
+      }
+      return;
+    }
+
+    const tool = this.state.activeTool;
+    if (tool === 'tweezers') {
+      this.grabbedPlaque = this.flakes.findNearestPlaque(point, 0.85);
+      if (this.grabbedPlaque) {
+        this.grabStartPos.copy(point);
+        this.sound.playClick();
+      }
+    } else if (tool === 'vacuum') {
+      const lvl = this.state.toolOpts.vacuumPower === 'high' ? 3 : this.state.toolOpts.vacuumPower === 'med' ? 2 : 1;
+      this.sound.setVacuumActive(true, lvl);
+    }
+  }
+
+  _handleToolMove(point, clientY) {
+    const distMoved = this.prevHit ? point.distanceTo(this.prevHit) : 0.08;
+    const speed = Math.min(18, distMoved / 0.016);
+    const dragDir = this.prevHit ? point.clone().sub(this.prevHit) : null;
+    this.hair.setDeflection(point, true, 1.0);
+
+    if (this.state.phase === 'care') {
+      if (this.state.careStep === 'dropper') {
+        if (performance.now() - this._lastDropAt > 140) {
+          this._dropSerum(point);
+        }
+      } else {
+        this.scalp.hydrateAt(point.x, point.z, 1.35, 0.34);
+        this.state.usedMassager = true;
+        this.state.hydration = Math.min(100, this.state.hydration + 1.45);
+        this.sound.playScrapeTick(0.25, 'brush');
+        this._syncCareUI();
+      }
+      return;
+    }
+
+    const tool = this.state.activeTool;
+    if (tool === 'comb') {
+      const depth = this.state.toolOpts.combDepth === 'deep' ? 1.08 : 0.65;
+      const power = this.state.settings.combPower * depth;
+      const res = this.flakes.scrapeArea(point, 0.92, power, speed, this.state.softness, 'comb', 0.72, dragDir);
+      if (res.removed.length > 0) {
+        this.comb.addResidue(res.removed);
+        this._recordRemovals('comb', res.removed);
+        this.sound.playScrapeTick(0.8, 'comb');
+      } else if (distMoved > 0.03) {
+        this.sound.playScrapeTick(0.3, 'comb');
+      }
+      if (res.shattered > 0) {
+        this.state.stats.brokeOff += res.shattered;
+        this.sound.playPop(false);
+      }
+    } else if (tool === 'scraper') {
+      const vibe = this.state.toolOpts.scraperVibe;
+      const boost = vibe ? 1.0 + this.state.settings.vibeBoost * 0.55 : 0.9;
+      const power = this.state.settings.scraperEase * boost;
+      const res = this.flakes.scrapeArea(point, 0.78, power, speed * 0.5, this.state.softness, 'scraper', 0.9, dragDir);
+      this.scalp.cleanOilAt(point.x, point.z, 0.75, vibe ? 0.32 : 0.18);
+      if (res.removed.length > 0) {
+        this.scraper.addResidue(res.removed);
+        this._recordRemovals('scraper', res.removed);
+        this.sound.playScrapeTick(0.9, 'scraper');
+      } else if (distMoved > 0.03) {
+        this.sound.playScrapeTick(0.35, 'scraper');
+      }
+    } else if (tool === 'tweezers') {
+      if (this.grabbedPlaque && !this.grabbedPlaque.removed) {
+        const pullDist = point.distanceTo(this.grabStartPos);
+        const pullDir = point.clone().sub(this.grabStartPos);
+        const res = this.flakes.peelPlaqueStep(this.grabbedPlaque, pullDist, speed, this.state.softness, pullDir);
+        if (res && res.status === 'intact') {
+          this.tweezers.holdPlaque(res.plaque);
+          this._recordRemovals('tweezers', [{ kind: 'plaque', sizeMm: res.plaque.sizeMm, intact: true }]);
+          this.sound.playPop(true);
+          if (navigator.vibrate) navigator.vibrate(12);
+          this.grabbedPlaque = null;
+        } else if (res && res.status === 'shattered') {
+          this.state.stats.brokeOff += 1;
+          this.sound.playPop(false);
+          if (navigator.vibrate) navigator.vibrate([10, 20, 10]);
+          this.grabbedPlaque = null;
+        }
+      }
+    } else if (tool === 'vacuum') {
+      const lvl = this.state.toolOpts.vacuumPower === 'high' ? 1.35 : this.state.toolOpts.vacuumPower === 'med' ? 0.95 : 0.6;
+      const { sucked, looseCleared } = this.flakes.vacuumArea(point, 0.92, this.state.settings.vacuumPower * lvl, this.state.softness);
+      if (sucked.length > 0) {
+        this.vacuum.spawnIntake(sucked);
+        this._recordRemovals('vacuum', sucked);
+        this.sound.playScrapeTick(0.7, 'comb');
+      }
+      if (looseCleared > 0) {
+        this.sound.playClick();
+      }
+    } else if (tool === 'strip') {
+      if (this.strip.state === 'ready' || this.strip.state === 'peeling') {
+        const dy = this.stripDragStartY - clientY;
+        const step = Math.max(0.012, Math.abs(dy) * 0.0032);
+        this.stripDragStartY = clientY;
+        this.strip.peelStep(step, this.state.softness, (picked) => {
+          this._recordRemovals('strip', picked);
+          this.sound.playScrapeTick(0.95, 'comb');
+        });
+      }
+    } else if (tool === 'brush') {
+      const { fineSwept, swept } = this.flakes.sweepLooseArea(point, 1.15);
+      if (fineSwept > 0) {
+        const arr = Array.from({ length: fineSwept }, () => ({ kind: 'fine', sizeMm: 1.0 }));
+        this._recordRemovals('brush', arr);
+      }
+      if (swept > 0 || fineSwept > 0 || distMoved > 0.04) {
+        this.sound.playScrapeTick(0.35, 'brush');
+      }
+    }
+  }
+
+  _dropSerum(point) {
+    this._lastDropAt = performance.now();
+    this.care.spawnDroplet(point);
+    this.scalp.hydrateAt(point.x, point.z, 1.15, 0.42);
+    this.state.usedDropper = true;
+    this.state.hydration = Math.min(62, this.state.hydration + 5.5);
+    this.sound.playDroplet();
+    this._syncCareUI();
+  }
+
+  _recordRemovals(toolKey, items) {
+    this.state.stats[toolKey] += items.length;
+    this.state.stats.removedTotal += items.length;
+
+    let newRecord = 0;
+    for (const it of items) {
+      if (it.intact && it.sizeMm > this.state.stats.longestMm) {
+        this.state.stats.longestMm = it.sizeMm;
+        newRecord = it.sizeMm;
+      }
+    }
+    if (newRecord > 0) {
+      this._showToast(t(this.state.lang, 'longestToast', { mm: newRecord.toFixed(1) }));
+    }
+  }
+
+  _showToast(msg) {
+    const el = document.getElementById('longest-toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+  }
+
+  startSession() {
+    this.state.phase = 'steam';
+    this.state.softness = 0;
+    this.state.steamState = 'skipped';
+    this.state.hydration = 0;
+    this.state.usedDropper = false;
+    this.state.usedMassager = false;
+    this.state.careStep = 'dropper';
+    this.state.orbitMode = false;
+    this.state.snapshots = { before: null, after: null, trophy: null, trophyLabel: '' };
+    this.steamElapsed = 0;
+
+    this.comb.clearResidue();
+    this.scraper.clearResidue();
+    this.vacuum.clearResidue();
+    this.strip.hide();
+    this.care.hide();
+
+    const preset = CLIENT_PRESETS[this.state.presetId];
+    this.scalp.reset(preset, this.state.settings);
+    this.hair.build(this.state.settings.quality);
+    const total = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+
+    this.state.stats = {
+      totalInitial: total,
+      removedTotal: 0,
+      longestMm: 0,
+      comb: 0,
+      scraper: 0,
+      strip: 0,
+      vacuum: 0,
+      tweezers: 0,
+      brush: 0,
+      brokeOff: 0,
+      startTimeMs: Date.now(),
+      endTimeMs: 0,
+    };
+
+    this._resetCamera();
+    this._updateCounters(total);
+
+    document.getElementById('start-screen').classList.remove('active');
+    document.getElementById('summary-screen').classList.remove('active');
+    document.getElementById('hud').classList.remove('hidden');
+    document.getElementById('steam-panel').classList.remove('hidden');
+    document.getElementById('care-panel').classList.add('hidden');
+    document.getElementById('tool-controls').classList.add('hidden');
+    document.getElementById('btn-to-care').classList.add('hidden');
+    document.getElementById('tool-drawer').classList.add('hidden');
+    document.getElementById('phase-badge').classList.add('hidden');
+
+    this._hideAllExtractTools();
+    this.towel.show();
+    this.sound.startSteam();
+  }
+
+  finishSteamPhase() {
+    if (this.state.phase !== 'steam') return;
+    this.sound.stopSteam();
+
+    if (this.state.softness >= 0.85) this.state.steamState = 'full';
+    else if (this.state.softness >= 0.2) this.state.steamState = 'briefly';
+    else this.state.steamState = 'skipped';
+
+    document.getElementById('steam-panel').classList.add('hidden');
+    this.towel.startRemove(() => {
+      // Capture canonical Before snapshot once towel clears
+      this.state.snapshots.before = this._captureCanonicalSnapshot();
+      this.state.phase = 'extract';
+      document.getElementById('tool-controls').classList.remove('hidden');
+      document.getElementById('btn-to-care').classList.remove('hidden');
+      this.selectTool('comb');
+    });
+  }
+
+  startCarePhase() {
+    this.state.phase = 'care';
+    this.state.careStep = 'dropper';
+    this.state.orbitMode = false;
+    this._syncOrbitUI();
+    this._hideAllExtractTools();
+    this.strip.hide();
+
+    document.getElementById('tool-controls').classList.add('hidden');
+    document.getElementById('tool-drawer').classList.add('hidden');
+    document.getElementById('btn-to-care').classList.add('hidden');
+    document.getElementById('care-panel').classList.remove('hidden');
+
+    this.care.setStep('dropper');
+    this._syncCareUI();
+  }
+
+  finishSession() {
+    this.state.phase = 'summary';
+    this.state.stats.endTimeMs = Date.now();
+    this.care.hide();
+    this.sound.setVacuumActive(false);
+
+    document.getElementById('hud').classList.add('hidden');
+    document.getElementById('care-panel').classList.add('hidden');
+
+    this.state.snapshots.after = this._captureCanonicalSnapshot();
+
+    // Ensure trophy snapshot exists even if user never clicked Look
+    if (!this.state.snapshots.trophy) {
+      const cloth = this.comb.createClothTrophy();
+      this._captureOffscreenTrophy(cloth, t(this.state.lang, 'inspect.cloth'));
+    }
+
+    populateSummary(this.state, this.flakes.getRemainingCount());
+    document.getElementById('summary-screen').classList.add('active');
+  }
+
+  returnToStart() {
+    document.getElementById('summary-screen').classList.remove('active');
+    document.getElementById('hud').classList.add('hidden');
+    document.getElementById('start-screen').classList.add('active');
+    this.state.phase = 'start';
+    this._resetCamera();
+    this._buildPreviewWorld();
+  }
+
+  _captureCanonicalSnapshot() {
+    const savedPos = this.camera.position.clone();
+    const savedVis = {
+      comb: this.comb.group.visible,
+      scraper: this.scraper.group.visible,
+      tweezers: this.tweezers.group.visible,
+      vacuum: this.vacuum.group.visible,
+      strip: this.strip.group.visible,
+      brush: this.brush.group.visible,
+      care: this.care.group.visible,
+    };
+    this._hideAllExtractTools();
+    this.strip.group.visible = false;
+    this.care.group.visible = false;
+
+    this.camera.position.set(0.25, 8.2, 5.4);
+    this.camera.lookAt(0, 1.45, 0.05);
+    this.renderer.render(this.scene, this.camera);
+
+    const src = this.renderer.domElement;
+    const c = document.createElement('canvas');
+    c.width = 640;
+    c.height = 480;
+    const ctx = c.getContext('2d');
+    const targetRatio = 4 / 3;
+    const srcRatio = src.width / src.height;
+    let sx = 0, sy = 0, sw = src.width, sh = src.height;
+    if (srcRatio > targetRatio) {
+      sw = src.height * targetRatio;
+      sx = (src.width - sw) * 0.5;
+    } else {
+      sh = src.width / targetRatio;
+      sy = (src.height - sh) * 0.5;
+    }
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, 640, 480);
+    const dataUrl = c.toDataURL('image/jpeg', 0.88);
+
+    this.camera.position.copy(savedPos);
+    this.camera.lookAt(this.camTarget);
+    this.comb.group.visible = savedVis.comb;
+    this.scraper.group.visible = savedVis.scraper;
+    this.tweezers.group.visible = savedVis.tweezers;
+    this.vacuum.group.visible = savedVis.vacuum;
+    this.strip.group.visible = savedVis.strip;
+    this.brush.group.visible = savedVis.brush;
+    this.care.group.visible = savedVis.care;
+    return dataUrl;
+  }
+
+  _captureOffscreenTrophy(object3D, label) {
+    this.worldGroup.visible = false;
+    this.inspect.open(object3D, { rotX: 0.72, rotY: 0.35, distance: 4.8 });
+    const img = this.inspect.captureSquareJpeg(512);
+    this.inspect.close();
+    this.worldGroup.visible = true;
+    this.camera.lookAt(this.camTarget);
+    this.state.snapshots.trophy = img;
+    this.state.snapshots.trophyLabel = label;
+  }
+
+  openInspection(object3D, titleText, count = 0, opts = {}) {
+    this.worldGroup.visible = false;
+    document.getElementById('hud').classList.add('hidden');
+    document.getElementById('inspect-title').textContent = titleText;
+    document.getElementById('inspect-sub').textContent = t(this.state.lang, 'inspect.sub');
+    document.getElementById('inspect-overlay').classList.remove('hidden');
+
+    this.inspect.open(object3D, {
+      ...opts,
+      onClose: () => {
+        this.worldGroup.visible = true;
+        if (!this.state.hudHidden) {
+          document.getElementById('hud').classList.remove('hidden');
+        }
+        document.getElementById('inspect-overlay').classList.add('hidden');
+        this.camera.lookAt(this.camTarget);
+        if (opts.onAfterClose) opts.onAfterClose();
+      },
+    });
+
+    const dataUrl = this.inspect.captureSquareJpeg(512);
+    this.state.snapshots.trophy = dataUrl;
+    this.state.snapshots.trophyLabel = titleText;
+    this.album.add({ dataUrl, caption: titleText, count });
+  }
+
+  closeInspection() {
+    this.inspect.close();
+  }
+
+  _hideAllExtractTools() {
+    this.comb.group.visible = false;
+    this.scraper.group.visible = false;
+    this.tweezers.group.visible = false;
+    this.vacuum.group.visible = false;
+    this.brush.group.visible = false;
+    this.strip.hide();
+  }
+
+  selectTool(toolId) {
+    this.state.activeTool = toolId;
+    this._hideAllExtractTools();
+    this.sound.setVacuumActive(false);
+
+    if (toolId === 'comb') this.comb.group.visible = true;
+    else if (toolId === 'scraper') this.scraper.group.visible = true;
+    else if (toolId === 'tweezers') this.tweezers.group.visible = true;
+    else if (toolId === 'vacuum') this.vacuum.group.visible = true;
+    else if (toolId === 'brush') this.brush.group.visible = true;
+    else if (toolId === 'strip') {
+      this._applyNewStrip();
+    }
+
+    document.getElementById('active-tool-name').textContent = t(this.state.lang, `tools.${toolId}.name`);
+    document.getElementById('tool-drawer').classList.add('hidden');
+    this._renderToolDrawer();
+    this._renderSubControls();
+  }
+
+  _applyNewStrip() {
+    this.strip.apply(this.state.toolOpts.stripSize, (captured) => {
+      const trophy = this.strip.createTrophyMesh();
+      this.openInspection(trophy, t(this.state.lang, 'inspect.strip'), captured.length, {
+        rotX: 0.78,
+        rotY: 0.25,
+        distance: this.state.toolOpts.stripSize === 'large' ? 7.2 : 5.6,
+        onAfterClose: () => {
+          this.strip.hide();
+        },
+      });
+    });
+  }
+
+  _renderToolDrawer() {
+    const grid = document.getElementById('tool-grid');
+    grid.innerHTML = '';
+    for (const id of TOOL_ORDER) {
+      const btn = document.createElement('button');
+      btn.className = `tool-item ${this.state.activeTool === id ? 'active' : ''}`;
+      btn.innerHTML = `
+        <span class="tool-item-name">${t(this.state.lang, `tools.${id}.name`)}</span>
+        <span class="tool-item-desc">${t(this.state.lang, `tools.${id}.desc`)}</span>
+      `;
+      btn.addEventListener('click', () => {
+        this.sound.playClick();
+        this.selectTool(id);
+      });
+      grid.appendChild(btn);
+    }
+  }
+
+  _renderSubControls() {
+    const box = document.getElementById('sub-controls');
+    box.innerHTML = '';
+    const lang = this.state.lang;
+    const tool = this.state.activeTool;
+
+    const addBtn = (label, active, onClick) => {
+      const b = document.createElement('button');
+      b.className = `pill-btn small ${active ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        this.sound.playClick();
+        onClick();
+      });
+      box.appendChild(b);
+    };
+
+    if (tool === 'comb') {
+      addBtn(t(lang, 'sub.lightScrape'), this.state.toolOpts.combDepth === 'light', () => {
+        this.state.toolOpts.combDepth = 'light';
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.deepScrape'), this.state.toolOpts.combDepth === 'deep', () => {
+        this.state.toolOpts.combDepth = 'deep';
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.look'), false, () => {
+        this.openInspection(this.comb.createInspectClone(), t(lang, 'inspect.comb'), this.comb.getResidueCount(), {
+          rotX: 0.35,
+          rotY: 0.4,
+          distance: 4.4,
+        });
+      });
+      addBtn(t(lang, 'sub.tapOff'), false, () => {
+        const cloth = this.comb.createClothTrophy();
+        const cnt = this.comb.getResidueCount();
+        this.openInspection(cloth, t(lang, 'inspect.cloth'), cnt, {
+          rotX: 0.85,
+          rotY: 0.25,
+          distance: 4.8,
+          onAfterClose: () => this.comb.clearResidue(),
+        });
+      });
+    } else if (tool === 'scraper') {
+      addBtn(t(lang, 'sub.noVibe'), !this.state.toolOpts.scraperVibe, () => {
+        this.state.toolOpts.scraperVibe = false;
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.vibe'), this.state.toolOpts.scraperVibe, () => {
+        this.state.toolOpts.scraperVibe = true;
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.look'), false, () => {
+        this.openInspection(this.scraper.createInspectClone(), t(lang, 'inspect.scraper'), this.scraper.getResidueCount(), {
+          rotX: 0.35,
+          rotY: 0.35,
+          distance: 4.2,
+        });
+      });
+      addBtn(t(lang, 'sub.wipe'), false, () => {
+        const wipe = this.scraper.createWipeTrophy();
+        const cnt = this.scraper.getResidueCount();
+        this.openInspection(wipe, t(lang, 'inspect.wipe'), cnt, {
+          rotX: 0.85,
+          rotY: 0.2,
+          distance: 4.5,
+          onAfterClose: () => this.scraper.clearResidue(),
+        });
+      });
+    } else if (tool === 'tweezers') {
+      const hint = document.createElement('span');
+      hint.className = 'pill-btn subtle small';
+      hint.textContent = t(lang, 'sub.tweezerHint');
+      box.appendChild(hint);
+      addBtn(t(lang, 'sub.look'), false, () => {
+        this.openInspection(this.tweezers.createInspectClone(), t(lang, 'tools.tweezers.name'), this.state.stats.tweezers, {
+          rotX: 0.35,
+          rotY: 0.5,
+          distance: 3.8,
+        });
+      });
+    } else if (tool === 'vacuum') {
+      for (const lvl of ['low', 'med', 'high']) {
+        addBtn(t(lang, `sub.${lvl}`), this.state.toolOpts.vacuumPower === lvl, () => {
+          this.state.toolOpts.vacuumPower = lvl;
+          this._renderSubControls();
+        });
+      }
+      addBtn(t(lang, 'sub.look'), false, () => {
+        this.openInspection(this.vacuum.createInspectClone(), t(lang, 'inspect.vacuum'), this.vacuum.getResidueCount(), {
+          rotX: 0.25,
+          rotY: 0.5,
+          distance: 4.6,
+        });
+      });
+      addBtn(t(lang, 'sub.empty'), false, () => {
+        this.vacuum.clearResidue();
+      });
+    } else if (tool === 'strip') {
+      addBtn(t(lang, 'sub.regular'), this.state.toolOpts.stripSize === 'regular', () => {
+        this.state.toolOpts.stripSize = 'regular';
+        this._applyNewStrip();
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.large'), this.state.toolOpts.stripSize === 'large', () => {
+        this.state.toolOpts.stripSize = 'large';
+        this._applyNewStrip();
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.reapply'), false, () => {
+        this._applyNewStrip();
+      });
+    } else if (tool === 'brush') {
+      const hint = document.createElement('span');
+      hint.className = 'pill-btn subtle small';
+      hint.textContent = t(lang, 'sub.brushHint');
+      box.appendChild(hint);
+    }
+  }
+
+  _syncOrbitUI() {
+    const btn = document.getElementById('btn-orbit');
+    const reset = document.getElementById('btn-reset-cam');
+    btn.classList.toggle('active', this.state.orbitMode);
+    btn.textContent = this.state.orbitMode ? t(this.state.lang, 'orbiting') : t(this.state.lang, 'turnHead');
+    reset.classList.toggle('hidden', !this.state.orbitMode);
+  }
+
+  _syncSoundButton() {
+    document.getElementById('btn-sound').textContent = this.state.soundEnabled
+      ? t(this.state.lang, 'soundOn')
+      : t(this.state.lang, 'soundOff');
+  }
+
+  _syncCareUI() {
+    const pct = Math.round(this.state.hydration);
+    document.getElementById('care-pct').textContent = `${pct}%`;
+    document.getElementById('care-fill').style.width = `${pct}%`;
+    document.getElementById('care-step-label').textContent =
+      this.state.careStep === 'dropper' ? t(this.state.lang, 'careStep1') : t(this.state.lang, 'careStep2');
+    document.getElementById('btn-care-next').textContent =
+      this.state.careStep === 'dropper' ? t(this.state.lang, 'toMassager') : t(this.state.lang, 'toDropper');
+    document.getElementById('btn-care-done').classList.toggle('hidden', !(this.state.usedDropper || pct >= 15));
+  }
+
+  _refillFlakes() {
+    const preset = CLIENT_PRESETS[this.state.presetId];
+    this.scalp.reset(preset, this.state.settings);
+    const total = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    this.state.stats.totalInitial = total;
+    this.state.stats.removedTotal = 0;
+    this._updateCounters(total);
+  }
+
+  renderSettingsBody() {
+    const body = document.getElementById('settings-body');
+    body.innerHTML = '';
+    const lang = this.state.lang;
+    const s = this.state.settings;
+
+    const addSlider = (labelKey, key, min, max, step, fmt = (v) => `${Math.round(v * 100)}%`, onChange = null) => {
+      const row = document.createElement('div');
+      row.className = 'setting-row';
+      row.innerHTML = `
+        <div class="setting-head">
+          <span>${t(lang, `settingsLabels.${labelKey}`)}</span>
+          <span class="setting-val">${fmt(s[key])}</span>
+        </div>
+        <input type="range" min="${min}" max="${max}" step="${step}" value="${s[key]}" />
+      `;
+      const input = row.querySelector('input');
+      const valEl = row.querySelector('.setting-val');
+      input.addEventListener('input', () => {
+        s[key] = Number(input.value);
+        valEl.textContent = fmt(s[key]);
+        if (onChange) onChange(s[key]);
+      });
+      body.appendChild(row);
+    };
+
+    const addSeg = (labelKey, options, currentVal, onPick) => {
+      const row = document.createElement('div');
+      row.className = 'setting-row';
+      row.innerHTML = `<div class="setting-head"><span>${t(lang, `settingsLabels.${labelKey}`)}</span></div><div class="seg-row"></div>`;
+      const seg = row.querySelector('.seg-row');
+      for (const [val, text] of options) {
+        const b = document.createElement('button');
+        b.className = `choice-chip ${currentVal === val ? 'active' : ''}`;
+        b.textContent = text;
+        b.addEventListener('click', () => {
+          onPick(val);
+          this.renderSettingsBody();
+        });
+        seg.appendChild(b);
+      }
+      body.appendChild(row);
+    };
+
+    const tab = this.activeSettingsTab;
+    if (tab === 'tools') {
+      addSlider('combPower', 'combPower', 0.3, 1.4, 0.05);
+      addSlider('scraperEase', 'scraperEase', 0.3, 1.4, 0.05);
+      addSlider('vibeBoost', 'vibeBoost', 0.1, 1.3, 0.05);
+      addSlider('vacuumPower', 'vacuumPower', 0.3, 1.4, 0.05);
+    } else if (tab === 'visuals') {
+      addSlider('oilSheen', 'oilSheen', 0, 1, 0.05, undefined, () => this.scalp.applyVisualSettings(s));
+      addSlider('redness', 'redness', 0, 1, 0.05);
+      addSlider('flakeColor', 'flakeColor', 0, 1, 0.05);
+    } else if (tab === 'scalp') {
+      addSlider('flakeSize', 'flakeSize', 0.2, 1.2, 0.05);
+      addSlider('hardness', 'hardness', 0.15, 1.0, 0.05);
+      addSlider('amount', 'amountMultiplier', 0.4, 1.6, 0.1, (v) => `${v.toFixed(1)}x`);
+    } else if (tab === 'sound') {
+      addSlider('volume', 'volume', 0, 100, 1, (v) => `${Math.round(v)}%`, (v) => this.sound.setConfig({ volume: v }));
+      addSeg('soundStyle', [
+        ['classic', t(lang, 'settingsLabels.styleClassic')],
+        ['soft', t(lang, 'settingsLabels.styleSoft')],
+      ], s.soundStyle, (val) => {
+        s.soundStyle = val;
+        this.sound.setConfig({ style: val });
+      });
+    } else if (tab === 'display') {
+      addSeg('quality', [
+        ['regular', t(lang, 'settingsLabels.qualRegular')],
+        ['light', t(lang, 'settingsLabels.qualLight')],
+      ], s.quality, (val) => {
+        s.quality = val;
+        this.hair.build(val);
+      });
+      addSeg('language', [
+        ['zh', '简体中文'],
+        ['ja', '日本語'],
+        ['en', 'English'],
+      ], this.state.lang, (val) => {
+        this.applyLanguage(val);
+      });
+    }
+  }
+
+  openAlbum() {
+    this.sound.playClick();
+    this.renderAlbumGrid();
+    document.getElementById('album-modal').classList.remove('hidden');
+  }
+
+  renderAlbumGrid() {
+    const grid = document.getElementById('album-grid');
+    grid.innerHTML = '';
+    const items = this.album.getAll();
+    if (items.length === 0) {
+      grid.innerHTML = `<div class="album-empty">${t(this.state.lang, 'albumEmpty')}</div>`;
+      return;
+    }
+    for (const item of items) {
+      const card = document.createElement('div');
+      card.className = 'album-item';
+      card.innerHTML = `
+        <img src="${item.dataUrl}" alt="Snapshot" />
+        <div class="album-item-cap">${item.caption} (${item.count})</div>
+      `;
+      card.addEventListener('click', () => {
+        document.getElementById('album-zoom-img').src = item.dataUrl;
+        document.getElementById('album-zoom-caption').textContent = `${item.caption} · ${item.count}`;
+        document.getElementById('album-zoom').classList.remove('hidden');
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  applyLanguage(lang) {
+    this.state.lang = lang;
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
+    document.querySelectorAll('.lang-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === lang));
+
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const key = el.dataset.i18n;
+      el.textContent = t(lang, key);
+    });
+
+    this._syncOrbitUI();
+    this._syncSoundButton();
+    if (this.state.phase === 'extract') {
+      document.getElementById('active-tool-name').textContent = t(lang, `tools.${this.state.activeTool}.name`);
+      this._renderToolDrawer();
+      this._renderSubControls();
+    } else if (this.state.phase === 'care') {
+      this._syncCareUI();
+    }
+  }
+
+  _updateCounters(remaining) {
+    document.getElementById('cnt-left').textContent = String(remaining);
+    document.getElementById('cnt-out').textContent = String(this.state.stats.removedTotal);
+  }
+
+  _loop(now) {
+    requestAnimationFrame(this._loop);
+    const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrame) / 1000));
+    this._lastFrame = now;
+
+    if (this.state.phase === 'start') {
+      // Gentle spa showcase orbit on start screen
+      this.camYaw = 0.08 + Math.sin(now * 0.0003) * 0.16;
+      this._updateCamera();
+    } else if (this.state.phase === 'steam') {
+      this.steamElapsed += dt;
+      this.state.softness = Math.min(1.0, this.steamElapsed / 5.0);
+      const pct = Math.round(this.state.softness * 100);
+      document.getElementById('sfill').style.width = `${pct}%`;
+      document.getElementById('steam-pct').textContent = `${pct}%`;
+      this.towel.update(dt);
+    } else if (this.state.phase === 'extract' && !this.inspect.active) {
+      this.flakes.updateLoose(dt);
+      this.hair.update(dt);
+      this.vacuum.update(dt);
+      this.strip.update(dt);
+      this.scalp.flush(now);
+
+      const tId = this.state.activeTool;
+      const activePress = this.isDown && !this.isRightOrbit;
+      if (tId === 'comb') {
+        this.comb.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.combDepth);
+      } else if (tId === 'scraper') {
+        this.scraper.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.scraperVibe, dt);
+      } else if (tId === 'tweezers') {
+        this.tweezers.setAt(this.lastHit, this.lastHitNormal, activePress);
+      } else if (tId === 'vacuum') {
+        this.vacuum.setAt(this.lastHit, this.lastHitNormal, activePress);
+      } else if (tId === 'brush') {
+        this.brush.setAt(this.lastHit, this.lastHitNormal, activePress);
+      }
+
+      if (now - this._lastHudCounterAt > 120) {
+        this._updateCounters(this.flakes.getRemainingCount());
+        this._lastHudCounterAt = now;
+      }
+    } else if (this.state.phase === 'care' && !this.inspect.active) {
+      this.hair.update(dt);
+      this.care.update(dt);
+      this.scalp.flush(now);
+      this.care.setAt(this.state.careStep, this.lastHit, this.lastHitNormal, this.isDown && !this.isRightOrbit);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  window.__scalpApp = new ScalpApp();
+});
