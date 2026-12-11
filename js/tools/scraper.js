@@ -98,7 +98,7 @@ export class ScraperTool {
     this.residueGroup = new THREE.Group();
     this.model.add(this.residueGroup);
     this.collected = [];
-    this._moundGeo = new THREE.IcosahedronGeometry(0.062, 1);
+    this._moundGeo = new THREE.IcosahedronGeometry(0.034, 1);
     this._vibePhase = 0;
   }
 
@@ -118,9 +118,9 @@ export class ScraperTool {
       const bx = (Math.random() - 0.5) * 1.3;
       const by = 0.06 + Math.random() * 0.24;
       const bz = 0.042 + Math.random() * 0.055;
-      const s = it.kind === 'plaque' ? 1.75 : isWaxy ? 1.2 : 0.75;
+      const s = it.kind === 'plaque' ? 1.65 : isWaxy ? 1.15 : 0.72;
       m.position.set(bx, by, bz);
-      m.scale.set(s * 1.15, s * 0.52, s * 0.8);
+      m.scale.set(s * 1.15, s * 0.42, s * 0.8);
       m.rotation.set(Math.random() * 2, Math.random() * 3, Math.random() * 2);
       this.residueGroup.add(m);
       this.collected.push({ ...it, mesh: m });
@@ -158,9 +158,9 @@ export class ScraperTool {
       const m = new THREE.Mesh(this._moundGeo, fMat);
       const spread = (Math.random() - 0.5) * 1.85;
       const lineY = (Math.random() - 0.5) * 0.48;
-      const s = src && src.kind === 'plaque' ? 1.85 : 0.98;
-      m.position.set(spread, 0.04 + Math.random() * 0.05, lineY);
-      m.scale.set(s * 1.15, s * 0.42, s);
+      const s = src && src.kind === 'plaque' ? 1.75 : 0.92;
+      m.position.set(spread, 0.03 + Math.random() * 0.035, lineY);
+      m.scale.set(s * 1.15, s * 0.34, s);
       g.add(m);
     }
     g.userData.dispose = () => {

@@ -54,10 +54,10 @@ export const CLIENT_PRESETS = {
 };
 
 export const AMOUNT_COUNTS = {
-  few: 460,
-  regular: 780,
-  many: 1050,
-  dense: 1320,
+  few: 580,
+  regular: 960,
+  many: 1320,
+  dense: 1680,
 };
 
 export const DEFAULT_SETTINGS = {

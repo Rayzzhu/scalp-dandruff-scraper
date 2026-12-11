@@ -58,7 +58,7 @@ export class StripTool {
     this.attachedGroup = new THREE.Group();
     this.group.add(this.attachedGroup);
     this.capturedItems = [];
-    this._flakeGeo = new THREE.IcosahedronGeometry(0.055, 1);
+    this._flakeGeo = new THREE.IcosahedronGeometry(0.028, 1);
     this._onComplete = null;
   }
 
@@ -163,8 +163,8 @@ export class StripTool {
         this._flakeGeo,
         new THREE.MeshStandardMaterial({ color: it.colorHex || 0xf4e8c6, roughness: 0.78 })
       );
-      const s = it.kind === 'plaque' ? 1.9 : it.kind === 'clump' ? 1.2 : 0.78;
-      m.scale.set(s, s * 0.44, s);
+      const s = it.kind === 'plaque' ? 1.75 : it.kind === 'clump' ? 1.15 : 0.75;
+      m.scale.set(s, s * 0.3, s);
       m.userData = { localX: it.localX, localZ: it.localZ };
       this.attachedGroup.add(m);
     }
@@ -248,13 +248,13 @@ export class StripTool {
       const fMat = new THREE.MeshStandardMaterial({ color: it.colorHex || 0xf4e8c6, roughness: 0.72 });
       mats.push(fMat);
       const m = new THREE.Mesh(this._flakeGeo, fMat);
-      const s = it.kind === 'plaque' ? 1.95 : it.kind === 'clump' ? 1.25 : 0.78;
+      const s = it.kind === 'plaque' ? 1.8 : it.kind === 'clump' ? 1.18 : 0.75;
       const z = it.localZ;
       const normZ = z / this.halfLen;
       const contour = 0.84 + 0.16 * Math.cos(normZ * Math.PI * 0.85) - 0.1 * Math.pow(normZ, 4);
       const arch = 0.24 * Math.cos((z / this.halfLen) * 1.1);
-      m.position.set(it.localX * contour, arch + 0.06, z);
-      m.scale.set(s, s * 0.45, s);
+      m.position.set(it.localX * contour, arch + 0.045, z);
+      m.scale.set(s, s * 0.28, s);
       m.rotation.set(Math.random() * 2, Math.random() * 3, Math.random() * 2);
       g.add(m);
     }

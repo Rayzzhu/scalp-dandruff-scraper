@@ -75,7 +75,7 @@ export class CombTool {
     this.model.add(this.residueGroup);
     this.collected = [];
 
-    this._flakeGeo = new THREE.IcosahedronGeometry(0.048, 0);
+    this._flakeGeo = new THREE.IcosahedronGeometry(0.026, 0);
     this._clothTex = createClothRibTexture();
     this._tilt = new THREE.Euler(-0.42, 0, 0.12);
     this.model.rotation.copy(this._tilt);
@@ -97,7 +97,7 @@ export class CombTool {
       const tz = (Math.random() - 0.5) * 0.085;
       const s = it.kind === 'plaque' ? 1.55 : it.kind === 'clump' ? 1.1 : 0.72;
       m.position.set(tx, ty, tz);
-      m.scale.set(s, s * 0.55, s * 0.9);
+      m.scale.set(s, s * 0.35, s * 0.85);
       m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       this.residueGroup.add(m);
       this.collected.push({ ...it, mesh: m });
@@ -143,14 +143,14 @@ export class CombTool {
       const src = this.collected[i];
       const col = src ? src.colorHex : 0xf6eedb;
       const kind = src ? src.kind : 'fine';
-      const s = kind === 'plaque' ? 2.15 : kind === 'clump' ? 1.38 : 0.85;
+      const s = kind === 'plaque' ? 1.95 : kind === 'clump' ? 1.25 : 0.82;
       const fMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.84 });
       extraMats.push(fMat);
       const m = new THREE.Mesh(this._flakeGeo, fMat);
       const ang = Math.random() * Math.PI * 2;
       const r = Math.pow(Math.random(), 0.65) * 1.35;
-      m.position.set(Math.cos(ang) * r, 0.045 + Math.random() * 0.04, Math.sin(ang) * r * 0.85);
-      m.scale.set(s * (0.8 + Math.random() * 0.6), s * 0.35, s * (0.8 + Math.random() * 0.6));
+      m.position.set(Math.cos(ang) * r, 0.04 + Math.random() * 0.03, Math.sin(ang) * r * 0.85);
+      m.scale.set(s * (0.8 + Math.random() * 0.5), s * 0.28, s * (0.8 + Math.random() * 0.5));
       m.rotation.set(Math.random() * 2, Math.random() * 6, Math.random() * 2);
       g.add(m);
     }

@@ -50,31 +50,37 @@ export class FlakeSystem {
     this.group.add(this.looseGroup);
     this.group.add(this.dustGroup);
 
-    this.fineGeo = createCuppedFlakeGeo(1.4, 0.012, 7, 0.08);
-    this.clumpGeo = new THREE.IcosahedronGeometry(0.062, 1);
-    this.sleeveGeo = new THREE.CylinderGeometry(0.034, 0.046, 0.15, 8, 1, true);
+    this.fineGeo = createCuppedFlakeGeo(1.4, 0.005, 8, 0.05);
+    this.clumpGeo = createCuppedFlakeGeo(3.5, 0.011, 9, 0.04);
+    this.sleeveGeo = new THREE.CylinderGeometry(0.015, 0.022, 0.09, 7, 1, true);
     this.plaqueGeos = [
-      createCuppedFlakeGeo(2.1, 0.028, 9, 0.16),
-      createCuppedFlakeGeo(4.7, 0.032, 10, 0.19),
-      createCuppedFlakeGeo(7.3, 0.026, 8, 0.15),
-      createCuppedFlakeGeo(9.8, 0.030, 11, 0.18),
-      createCuppedFlakeGeo(12.4, 0.028, 9, 0.17),
+      createCuppedFlakeGeo(2.1, 0.010, 10, 0.09),
+      createCuppedFlakeGeo(4.7, 0.012, 11, 0.11),
+      createCuppedFlakeGeo(7.3, 0.009, 10, 0.08),
+      createCuppedFlakeGeo(9.8, 0.011, 12, 0.10),
+      createCuppedFlakeGeo(12.4, 0.010, 10, 0.09),
     ];
 
     this.fineMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.86,
-      metalness: 0.02,
+      color: 0xf7f5f0,
+      roughness: 0.92,
+      metalness: 0.01,
+      transparent: true,
+      opacity: 0.84,
     });
     this.clumpMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf7e7c2,
-      roughness: 0.36,
-      metalness: 0.02,
-      clearcoat: 0.25,
+      color: 0xf2e6cc,
+      roughness: 0.44,
+      metalness: 0.01,
+      clearcoat: 0.22,
+      transparent: true,
+      opacity: 0.90,
     });
     this.sleeveMat = new THREE.MeshStandardMaterial({
-      color: 0xf5e2b8,
-      roughness: 0.58,
+      color: 0xf0e1c0,
+      roughness: 0.62,
+      transparent: true,
+      opacity: 0.88,
       side: THREE.DoubleSide,
     });
 
@@ -89,7 +95,7 @@ export class FlakeSystem {
     this.looseItems = [];
     this.dustMotes = [];
 
-    this._dustGeo = new THREE.SphereGeometry(0.014, 5, 5);
+    this._dustGeo = new THREE.SphereGeometry(0.008, 5, 5);
     this._dummy = new THREE.Object3D();
     this._up = new THREE.Vector3(0, 1, 0);
     this._q = new THREE.Quaternion();
@@ -104,7 +110,7 @@ export class FlakeSystem {
 
     const fineCount = Math.round(total * preset.fineRatio);
     const clumpCount = Math.round(total * preset.clumpRatio);
-    const plaqueTarget = Math.max(28, Math.min(115, Math.round(total * preset.plaqueRatio * (0.65 + settings.flakeSize * 0.5))));
+    const plaqueTarget = Math.max(40, Math.min(150, Math.round(total * preset.plaqueRatio * (0.7 + settings.flakeSize * 0.5))));
     const sleeveCount = Math.max(12, Math.round(total * preset.sleeveRatio));
 
     this._buildInstancedLayer('fine', fineCount, preset, settings);
@@ -155,7 +161,7 @@ export class FlakeSystem {
       const side = Math.random() > 0.5 ? 1 : -1;
       const dist = 1.05 + Math.pow(Math.random(), 0.85) * 2.55;
       x = cx + side * dist;
-      offset = 0.14 + Math.random() * 0.14;
+      offset = 0.09 + Math.random() * 0.10;
     } else {
       const bias = (Math.random() - 0.5) * 2;
       x = cx + Math.sign(bias) * Math.pow(Math.abs(bias), 0.78) * spread;
@@ -189,16 +195,16 @@ export class FlakeSystem {
     const items = [];
 
     for (let i = 0; i < count; i++) {
-      // Scatter 35% of fine dry flakes visibly ON TOP OF the dark parted hair shoulders!
-      const onHair = kind === 'fine' && Math.random() < 0.35;
-      const spread = kind === 'sleeve' ? 1.55 : kind === 'clump' ? 1.25 : 1.15;
+      // Scatter 26% of fine dry scales visibly along the dark parted hair shoulders
+      const onHair = kind === 'fine' && Math.random() < 0.26;
+      const spread = kind === 'sleeve' ? 1.45 : kind === 'clump' ? 1.18 : 1.12;
       const p = this._samplePartPosition(spread, onHair);
 
       const scale = kind === 'fine'
-        ? (0.10 + Math.random() * 0.16) * (onHair ? 1.18 : 1.0)
+        ? (0.045 + Math.random() * 0.082) * (onHair ? 1.05 : 1.0)
         : kind === 'clump'
-          ? (0.55 + Math.random() * 0.65)
-          : (0.72 + Math.random() * 0.52);
+          ? (0.075 + Math.random() * 0.11)
+          : (0.62 + Math.random() * 0.42);
 
       const item = {
         id: `${kind}_${i}`,
@@ -218,12 +224,14 @@ export class FlakeSystem {
       };
       items.push(item);
 
-      const surfaceOffset = kind === 'sleeve' ? 0.045 : kind === 'clump' ? 0.02 : p.offset;
+      const surfaceOffset = kind === 'sleeve' ? 0.028 : kind === 'clump' ? 0.011 : p.offset;
       this._q.setFromUnitVectors(this._up, item.normal);
       this._dummy.position.set(item.x, item.y, item.z).addScaledVector(item.normal, surfaceOffset);
       this._dummy.quaternion.copy(this._q).multiply(new THREE.Quaternion().setFromAxisAngle(this._up, item.rotY));
       if (kind === 'fine') {
-        this._dummy.scale.set(scale, 1.0, scale * (0.68 + Math.random() * 0.58));
+        this._dummy.scale.set(scale, 0.85, scale * (0.68 + Math.random() * 0.52));
+      } else if (kind === 'clump') {
+        this._dummy.scale.set(scale, 0.6 + Math.random() * 0.4, scale * (0.72 + Math.random() * 0.46));
       } else {
         this._dummy.scale.setScalar(scale);
       }
@@ -259,18 +267,18 @@ export class FlakeSystem {
       const hw = partHalfWidth(z);
       const p = this._samplePartPosition(hw * 0.92, false);
 
-      const isRare = count < Math.max(4, Math.floor(targetCount * 0.16));
+      const isRare = count < Math.max(4, Math.floor(targetCount * 0.15));
       const sizeScale = isRare
-        ? 0.52 + Math.random() * 0.42
-        : 0.24 + Math.random() * (0.24 + settings.flakeSize * 0.20);
-      const minSpacing = 0.28 + sizeScale * 0.42;
+        ? 0.22 + Math.random() * 0.17
+        : 0.11 + Math.random() * (0.10 + settings.flakeSize * 0.09);
+      const minSpacing = 0.14 + sizeScale * 0.36;
 
       // Minimum-distance Poisson spacing so every plaque has a crisp readable silhouette
       let tooClose = false;
       for (const existing of this.plaques) {
         const dx = existing.x - p.x;
         const dz = existing.z - p.z;
-        const need = Math.max(minSpacing, 0.26 + existing.sizeScale * 0.42);
+        const need = Math.max(minSpacing, 0.14 + existing.sizeScale * 0.36);
         if (dx * dx + dz * dz < need * need) {
           tooClose = true;
           break;
@@ -278,12 +286,14 @@ export class FlakeSystem {
       }
       if (tooClose) continue;
 
-      const sizeMm = Number((sizeScale * 11.2).toFixed(1));
+      const sizeMm = Number((sizeScale * 10.4).toFixed(1));
       const geo = this.plaqueGeos[count % this.plaqueGeos.length];
       const mat = new THREE.MeshStandardMaterial({
-        color: this._flakeColor(settings.flakeColor + (isRare ? 0.18 : 0.02), 'plaque'),
-        roughness: isRare ? 0.54 : 0.78,
-        metalness: 0.02,
+        color: this._flakeColor(settings.flakeColor + (isRare ? 0.16 : 0.02), 'plaque'),
+        roughness: isRare ? 0.56 : 0.80,
+        metalness: 0.01,
+        transparent: true,
+        opacity: isRare ? 0.93 : 0.87,
       });
 
       const mesh = new THREE.Mesh(geo, mat);
@@ -291,13 +301,13 @@ export class FlakeSystem {
       const qYaw = new THREE.Quaternion().setFromAxisAngle(this._up, Math.random() * Math.PI * 2);
       const baseQuat = qNorm.clone().multiply(qYaw);
 
-      mesh.position.set(p.x, p.y, p.z).addScaledVector(p.normal, 0.016);
+      mesh.position.set(p.x, p.y, p.z).addScaledVector(p.normal, 0.008);
       mesh.quaternion.copy(baseQuat);
-      mesh.scale.set(sizeScale, isRare ? 1.45 : 1.0, sizeScale * (0.78 + Math.random() * 0.36));
+      mesh.scale.set(sizeScale, isRare ? 1.25 : 0.95, sizeScale * (0.78 + Math.random() * 0.35));
       mesh.castShadow = true;
       mesh.receiveShadow = true;
 
-      this.scalp.addPlaqueShadow(p.x, p.z, 0.2 + sizeScale * 0.35);
+      this.scalp.addPlaqueShadow(p.x, p.z, 0.09 + sizeScale * 0.24);
 
       this.plaquesGroup.add(mesh);
       this.plaques.push({
@@ -370,7 +380,7 @@ export class FlakeSystem {
     }
   }
 
-  spawnLooseDebris(worldPos, count = 1, colorHex = 0xf4ecd8, scale = 0.18) {
+  spawnLooseDebris(worldPos, count = 1, colorHex = 0xf4ecd8, scale = 0.085) {
     for (let i = 0; i < count; i++) {
       if (this.looseItems.length > 150) {
         const old = this.looseItems.shift();
@@ -469,7 +479,7 @@ export class FlakeSystem {
 
           if (Math.random() > captureChance) {
             scattered.push(entry);
-            this.spawnLooseDebris(new THREE.Vector3(it.x, it.y, it.z), 1, col, kind === 'fine' ? 0.14 : 0.2);
+            this.spawnLooseDebris(new THREE.Vector3(it.x, it.y, it.z), 1, col, kind === 'fine' ? 0.065 : 0.095);
           } else {
             captured.push(entry);
           }
@@ -506,14 +516,14 @@ export class FlakeSystem {
       if (p.attached <= 0) {
         p.removed = true;
         this._disposePlaque(p);
-        this.scalp.clearPlaqueShadow(p.x, p.z, 0.25 + p.sizeScale * 0.35);
-        this.scalp.addRednessSpot(p.x, p.z, 0.35 + p.sizeScale * 0.4, 0.45);
+        this.scalp.clearPlaqueShadow(p.x, p.z, 0.12 + p.sizeScale * 0.24);
+        this.scalp.addRednessSpot(p.x, p.z, 0.20 + p.sizeScale * 0.34, 0.38);
         this.spawnDustMotes(new THREE.Vector3(p.x, p.y, p.z), 4);
 
         const tooViolent = speed > 6.5 && softness < 0.35 && toolType === 'comb' && Math.random() < 0.35;
         if (tooViolent) {
           shattered++;
-          this.spawnLooseDebris(new THREE.Vector3(p.x, p.y, p.z), 3, p.colorHex, 0.22);
+          this.spawnLooseDebris(new THREE.Vector3(p.x, p.y, p.z), 3, p.colorHex, 0.105);
         } else {
           const entry = { kind: 'plaque', sizeMm: p.sizeMm, intact: true, colorHex: p.colorHex };
           captured.push(entry);
@@ -567,9 +577,9 @@ export class FlakeSystem {
     if (speed > snapLimit && progress > 0.18 && progress < 0.88) {
       plaque.removed = true;
       this._disposePlaque(plaque);
-      this.scalp.clearPlaqueShadow(plaque.x, plaque.z, 0.35);
-      this.scalp.addRednessSpot(plaque.x, plaque.z, 0.4, 0.5);
-      this.spawnLooseDebris(new THREE.Vector3(plaque.x, plaque.y, plaque.z), 3, plaque.colorHex, 0.22);
+      this.scalp.clearPlaqueShadow(plaque.x, plaque.z, 0.2);
+      this.scalp.addRednessSpot(plaque.x, plaque.z, 0.24, 0.4);
+      this.spawnLooseDebris(new THREE.Vector3(plaque.x, plaque.y, plaque.z), 3, plaque.colorHex, 0.105);
       return { status: 'shattered', plaque };
     }
 
