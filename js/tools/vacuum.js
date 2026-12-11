@@ -68,7 +68,7 @@ export class VacuumTool {
     this.group.add(this.flyingGroup);
     this.flying = [];
     this.collected = [];
-    this._flakeGeo = new THREE.IcosahedronGeometry(0.048, 0);
+    this._flakeGeo = new THREE.IcosahedronGeometry(0.024, 0);
     this.model.rotation.x = -0.25;
   }
 
