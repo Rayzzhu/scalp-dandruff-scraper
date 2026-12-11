@@ -17,7 +17,7 @@ function getClientLabel(lang, presetId) {
   return `${map[presetId] || presetId}${t(lang, 'clientScalpSuffix')}`;
 }
 
-export function buildSummaryRows(state, remainingCount) {
+export function buildSummaryRows(state, remainingTotal) {
   const lang = state.lang;
   const st = state.stats;
   const elapsed = Math.max(1000, (st.endTimeMs || Date.now()) - (st.startTimeMs || Date.now()));
@@ -29,44 +29,68 @@ export function buildSummaryRows(state, remainingCount) {
         ? t(lang, 'careDoneMassager')
         : t(lang, 'careDoneNo');
 
-  return [
+  const rows = [
+    [t(lang, 'statLabels.faceRemoved'), `${st.faceRemoved} / ${st.faceInitial}`],
+    [t(lang, 'statLabels.scalpRemoved'), `${st.scalpRemoved} / ${st.scalpInitial}`],
+    [t(lang, 'statLabels.pimples'), String(st.pimplesPopped)],
     [t(lang, 'statLabels.longest'), st.longestMm > 0 ? `${st.longestMm.toFixed(1)} mm` : '—'],
-    [t(lang, 'statLabels.comb'), String(st.comb)],
-    [t(lang, 'statLabels.scraper'), String(st.scraper)],
-    [t(lang, 'statLabels.strip'), String(st.strip)],
-    [t(lang, 'statLabels.vacuum'), String(st.vacuum)],
-    [t(lang, 'statLabels.tweezers'), String(st.tweezers)],
-    [t(lang, 'statLabels.brush'), String(st.brush)],
+  ];
+
+  const toolKeys = ['extractor', 'tissue', 'comb', 'scraper', 'strip', 'vacuum', 'tweezers', 'brush'];
+  for (const k of toolKeys) {
+    if (st[k] > 0) {
+      rows.push([t(lang, `statLabels.${k}`), String(st[k])]);
+    }
+  }
+
+  rows.push(
     [t(lang, 'statLabels.brokeOff'), String(st.brokeOff)],
-    [t(lang, 'statLabels.left'), `${remainingCount} / ${st.totalInitial}`],
+    [t(lang, 'statLabels.left'), `${remainingTotal} / ${st.totalInitial}`],
     [t(lang, 'statLabels.time'), formatDuration(elapsed)],
     [t(lang, 'statLabels.steam'), t(lang, `steamQuality.${state.steamState}`)],
-    [t(lang, 'statLabels.care'), careText],
-  ];
+    [t(lang, 'statLabels.care'), careText]
+  );
+
+  return rows;
 }
 
-export function populateSummary(state, remainingCount) {
+export function refreshSummaryZoneImages(state) {
+  const zone = state.snapshots.summaryZone === 'scalp' ? 'scalp' : 'face';
+  const beforeSrc = zone === 'scalp' ? state.snapshots.beforeScalp : state.snapshots.beforeFace;
+  const afterSrc = zone === 'scalp' ? state.snapshots.afterScalp : state.snapshots.afterFace;
+
+  const beforeEl = document.getElementById('sum-before-img');
+  const afterEl = document.getElementById('sum-after-img');
+  if (beforeSrc && beforeEl) beforeEl.src = beforeSrc;
+  if (afterSrc && afterEl) afterEl.src = afterSrc;
+
+  document.querySelectorAll('#sum-zone-switch .choice-chip').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.sumZone === zone);
+  });
+}
+
+export function populateSummary(state, remainingTotal) {
   const lang = state.lang;
   document.getElementById('sum-client').textContent = getClientLabel(lang, state.presetId);
   document.getElementById('sum-total-out').textContent = String(state.stats.removedTotal);
 
-  const beforeEl = document.getElementById('sum-before-img');
-  const afterEl = document.getElementById('sum-after-img');
-  const trophyEl = document.getElementById('sum-trophy-img');
+  refreshSummaryZoneImages(state);
 
-  if (state.snapshots.before) beforeEl.src = state.snapshots.before;
-  if (state.snapshots.after) afterEl.src = state.snapshots.after;
+  const trophyEl = document.getElementById('sum-trophy-img');
+  const fallbackImg = state.snapshots.summaryZone === 'scalp'
+    ? state.snapshots.afterScalp
+    : state.snapshots.afterFace;
   if (state.snapshots.trophy) {
     trophyEl.src = state.snapshots.trophy;
-  } else if (state.snapshots.after) {
-    trophyEl.src = state.snapshots.after;
+  } else if (fallbackImg) {
+    trophyEl.src = fallbackImg;
   }
   document.getElementById('sum-trophy-label').textContent =
     state.snapshots.trophyLabel || t(lang, 'trophyLabel');
 
   const list = document.getElementById('sum-stats-list');
   list.innerHTML = '';
-  for (const [label, val] of buildSummaryRows(state, remainingCount)) {
+  for (const [label, val] of buildSummaryRows(state, remainingTotal)) {
     const row = document.createElement('div');
     row.className = 'stat-row';
     const dt = document.createElement('dt');
@@ -88,10 +112,11 @@ function loadImg(src) {
   });
 }
 
-export async function downloadSummaryImage(state, remainingCount) {
+export async function downloadSummaryImage(state, remainingTotal) {
   const lang = state.lang;
+  const rows = buildSummaryRows(state, remainingTotal);
   const W = 960;
-  const H = 1220;
+  const H = Math.max(1220, 720 + rows.length * 36 + 70);
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
@@ -108,25 +133,29 @@ export async function downloadSummaryImage(state, remainingCount) {
 
   // Header
   ctx.fillStyle = '#2A2521';
-  ctx.font = '500 32px "Noto Sans SC", "Zen Kaku Gothic New", sans-serif';
-  ctx.fillText(t(lang, 'title'), 76, 108);
+  ctx.font = '500 30px "Noto Sans SC", "Zen Kaku Gothic New", sans-serif';
+  ctx.fillText(t(lang, 'title'), 76, 106);
 
   ctx.fillStyle = 'rgba(42,37,33,0.68)';
-  ctx.font = '400 20px "Noto Sans SC", "Zen Kaku Gothic New", sans-serif';
+  ctx.font = '400 19px "Noto Sans SC", "Zen Kaku Gothic New", sans-serif';
   const clientText = getClientLabel(lang, state.presetId);
   const cw = ctx.measureText(clientText).width;
-  ctx.fillText(clientText, W - 76 - cw, 108);
+  ctx.fillText(clientText, W - 76 - cw, 106);
 
   ctx.strokeStyle = 'rgba(42,37,33,0.16)';
   ctx.beginPath();
-  ctx.moveTo(76, 128);
-  ctx.lineTo(W - 76, 128);
+  ctx.moveTo(76, 126);
+  ctx.lineTo(W - 76, 126);
   ctx.stroke();
 
+  const zone = state.snapshots.summaryZone === 'scalp' ? 'scalp' : 'face';
+  const beforeSrc = zone === 'scalp' ? state.snapshots.beforeScalp : state.snapshots.beforeFace;
+  const afterSrc = zone === 'scalp' ? state.snapshots.afterScalp : state.snapshots.afterFace;
+
   const [bImg, aImg, tImg] = await Promise.all([
-    loadImg(state.snapshots.before),
-    loadImg(state.snapshots.after),
-    loadImg(state.snapshots.trophy || state.snapshots.after),
+    loadImg(beforeSrc),
+    loadImg(afterSrc),
+    loadImg(state.snapshots.trophy || afterSrc),
   ]);
 
   const drawCropped = (img, x, y, w, h) => {
@@ -137,7 +166,10 @@ export async function downloadSummaryImage(state, remainingCount) {
     }
     const ir = img.width / img.height;
     const tr = w / h;
-    let sx = 0, sy = 0, sw = img.width, sh = img.height;
+    let sx = 0;
+    let sy = 0;
+    let sw = img.width;
+    let sh = img.height;
     if (ir > tr) {
       sw = img.height * tr;
       sx = (img.width - sw) * 0.5;
@@ -150,31 +182,30 @@ export async function downloadSummaryImage(state, remainingCount) {
     ctx.strokeRect(x, y, w, h);
   };
 
-  drawCropped(bImg, 76, 152, 392, 294);
-  drawCropped(aImg, 492, 152, 392, 294);
+  drawCropped(bImg, 76, 148, 392, 294);
+  drawCropped(aImg, 492, 148, 392, 294);
 
   ctx.fillStyle = 'rgba(42,37,33,0.72)';
   ctx.font = '400 18px "Noto Sans SC", sans-serif';
-  ctx.fillText(t(lang, 'before'), 76, 472);
-  ctx.fillText(t(lang, 'after'), 492, 472);
+  ctx.fillText(t(lang, 'before'), 76, 468);
+  ctx.fillText(t(lang, 'after'), 492, 468);
 
   // Trophy left, hero stats right
-  drawCropped(tImg, 76, 514, 380, 380);
+  drawCropped(tImg, 76, 506, 380, 380);
   ctx.fillStyle = 'rgba(42,37,33,0.68)';
   ctx.font = '400 17px "Noto Sans SC", sans-serif';
-  ctx.fillText(state.snapshots.trophyLabel || t(lang, 'trophyLabel'), 76, 922);
+  ctx.fillText(state.snapshots.trophyLabel || t(lang, 'trophyLabel'), 76, 914);
 
   ctx.fillStyle = 'rgba(42,37,33,0.68)';
-  ctx.font = '400 19px "Noto Sans SC", sans-serif';
-  ctx.fillText(t(lang, 'flakesRemoved'), 492, 540);
+  ctx.font = '400 18px "Noto Sans SC", sans-serif';
+  ctx.fillText(t(lang, 'allRemoved'), 492, 532);
 
   ctx.fillStyle = '#2A2521';
-  ctx.font = '300 84px "Noto Sans SC", sans-serif';
-  ctx.fillText(String(state.stats.removedTotal), 492, 628);
+  ctx.font = '300 78px "Noto Sans SC", sans-serif';
+  ctx.fillText(String(state.stats.removedTotal), 492, 616);
 
-  const rows = buildSummaryRows(state, remainingCount);
-  let ry = 674;
-  ctx.font = '400 18px "Noto Sans SC", sans-serif';
+  let ry = 662;
+  ctx.font = '400 17px "Noto Sans SC", sans-serif';
   for (const [label, val] of rows) {
     ctx.fillStyle = 'rgba(42,37,33,0.68)';
     ctx.fillText(label, 492, ry);
@@ -187,7 +218,7 @@ export async function downloadSummaryImage(state, remainingCount) {
     ctx.moveTo(492, ry + 10);
     ctx.lineTo(W - 76, ry + 10);
     ctx.stroke();
-    ry += 38;
+    ry += 35;
   }
 
   const url = c.toDataURL('image/png');
@@ -197,7 +228,7 @@ export async function downloadSummaryImage(state, remainingCount) {
     try {
       const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
       if (blob) {
-        const file = new File([blob], `scalp-scraper-${Date.now()}.png`, { type: 'image/png' });
+        const file = new File([blob], `head-spa-${Date.now()}.png`, { type: 'image/png' });
         if (navigator.canShare({ files: [file] })) {
           await navigator.share({ files: [file], title: t(lang, 'title') });
           return;
@@ -220,6 +251,6 @@ export async function downloadSummaryImage(state, remainingCount) {
 
   const a = document.createElement('a');
   a.href = url;
-  a.download = `scalp-scraper-${Date.now()}.png`;
+  a.download = `head-spa-${Date.now()}.png`;
   a.click();
 }

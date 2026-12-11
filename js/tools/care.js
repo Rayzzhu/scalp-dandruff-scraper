@@ -1,5 +1,5 @@
 import * as THREE from '../../vendor/three.module.min.js';
-import { getScalpHeight } from '../scalp.js';
+import { getFaceZ, getFaceNormal } from '../face.js';
 
 export class CareTools {
   constructor() {
@@ -43,9 +43,9 @@ export class CareTools {
     this.massager = new THREE.Group();
     this.massager.visible = false;
     const silMat = new THREE.MeshPhysicalMaterial({
-      color: 0xc9bfb3,
-      roughness: 0.48,
-      clearcoat: 0.22,
+      color: 0x9b8e80,
+      roughness: 0.44,
+      clearcoat: 0.25,
     });
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.84, 0.42, 28), silMat);
     base.position.set(0, 0.55, 0);
@@ -69,6 +69,30 @@ export class CareTools {
     }
     this.group.add(this.massager);
 
+    // 3. Translucent frosted hydrogel facial nose & cheek soothing sheet mask
+    const maskGeo = new THREE.PlaneGeometry(6.6, 3.2, 30, 18);
+    const mPos = maskGeo.attributes.position;
+    for (let i = 0; i < mPos.count; i++) {
+      const lx = mPos.getX(i);
+      const ly = mPos.getY(i) - 3.05;
+      const n = getFaceNormal(lx, ly);
+      const z = getFaceZ(lx, ly);
+      mPos.setXYZ(i, lx + n.x * 0.055, ly + n.y * 0.055, z + n.z * 0.055);
+    }
+    maskGeo.computeVertexNormals();
+    this.faceMaskMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfbfaf7,
+      transparent: true,
+      opacity: 0.72,
+      roughness: 0.16,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.12,
+      side: THREE.DoubleSide,
+    });
+    this.faceMaskMesh = new THREE.Mesh(maskGeo, this.faceMaskMat);
+    this.faceMaskMesh.visible = false;
+    this.group.add(this.faceMaskMesh);
+
     this.dropletsGroup = new THREE.Group();
     this.group.add(this.dropletsGroup);
     this.droplets = [];
@@ -80,16 +104,19 @@ export class CareTools {
       roughness: 0.06,
       clearcoat: 1.0,
     });
+    this._up = new THREE.Vector3(0, 1, 0);
   }
 
-  setStep(step) {
+  setStep(step, zone = 'scalp') {
     this.group.visible = true;
     this.dropper.visible = step === 'dropper';
-    this.massager.visible = step === 'massager';
+    this.massager.visible = step === 'massager' && zone === 'scalp';
+    this.faceMaskMesh.visible = step === 'massager' && zone === 'face';
   }
 
   hide() {
     this.group.visible = false;
+    this.faceMaskMesh.visible = false;
     this.clearDroplets();
   }
 
@@ -101,15 +128,15 @@ export class CareTools {
     this.droplets = [];
   }
 
-  spawnDroplet(worldPos) {
+  spawnDroplet(worldPos, normal = this._up) {
     if (this.droplets.length > 28) {
       const old = this.droplets.shift();
       this.dropletsGroup.remove(old.mesh);
     }
     const m = new THREE.Mesh(this._dropGeo, this._dropMat);
-    const y = getScalpHeight(worldPos.x, worldPos.z) + 0.05;
-    m.position.set(worldPos.x, y, worldPos.z);
-    m.scale.set(0.8, 0.5, 0.8);
+    m.position.copy(worldPos).addScaledVector(normal, 0.04);
+    m.quaternion.setFromUnitVectors(this._up, normal);
+    m.scale.set(0.8, 0.45, 0.8);
     this.dropletsGroup.add(m);
     this.droplets.push({ mesh: m, age: 0 });
   }
@@ -119,7 +146,7 @@ export class CareTools {
       const d = this.droplets[i];
       d.age += dt;
       const spread = 0.8 + d.age * 1.4;
-      const flat = Math.max(0.12, 0.5 - d.age * 0.25);
+      const flat = Math.max(0.12, 0.48 - d.age * 0.25);
       d.mesh.scale.set(spread, flat, spread);
       if (d.age > 1.8) {
         this.dropletsGroup.remove(d.mesh);
@@ -128,13 +155,32 @@ export class CareTools {
     }
   }
 
-  setAt(step, pos, normal, pressed) {
-    const activeObj = step === 'dropper' ? this.dropper : this.massager;
-    activeObj.position.copy(pos).addScaledVector(normal, pressed ? 0.04 : 0.28);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-    activeObj.quaternion.copy(q);
-    if (step === 'massager' && pressed) {
-      activeObj.rotateY(performance.now() * 0.005);
+  setAt(step, pos, normal, pressed, zone = 'scalp', hydration = 0) {
+    if (step === 'dropper') {
+      this.dropper.visible = true;
+      this.massager.visible = false;
+      this.faceMaskMesh.visible = false;
+      this.dropper.position.copy(pos).addScaledVector(normal, pressed ? 0.04 : 0.28);
+      const q = new THREE.Quaternion().setFromUnitVectors(this._up, normal);
+      this.dropper.quaternion.copy(q);
+      return;
+    }
+
+    this.dropper.visible = false;
+    if (zone === 'face') {
+      this.massager.visible = false;
+      this.faceMaskMesh.visible = true;
+      const glow = 0.56 + (hydration / 100) * 0.24 + (pressed ? 0.08 : 0);
+      this.faceMaskMat.opacity = Math.min(0.86, glow);
+    } else {
+      this.faceMaskMesh.visible = false;
+      this.massager.visible = true;
+      this.massager.position.copy(pos).addScaledVector(normal, pressed ? 0.04 : 0.28);
+      const q = new THREE.Quaternion().setFromUnitVectors(this._up, normal);
+      this.massager.quaternion.copy(q);
+      if (pressed) {
+        this.massager.rotateY(performance.now() * 0.005);
+      }
     }
   }
 }

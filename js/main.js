@@ -2,10 +2,14 @@ import * as THREE from '../vendor/three.module.min.js';
 import { t } from './i18n.js';
 import { CLIENT_PRESETS, DEFAULT_SETTINGS, createInitialState } from './state.js';
 import { ScalpSystem, getScalpHeight, getScalpNormal } from './scalp.js';
+import { FaceSystem, getFaceZ, getFaceNormal } from './face.js';
 import { HairSystem } from './hair.js';
 import { FlakeSystem } from './flakes.js';
+import { PlugSystem } from './plugs.js';
 import { SoundEngine } from './sound.js';
 import { TowelTool } from './tools/towel.js';
+import { ExtractorTool } from './tools/extractor.js';
+import { TissueTool } from './tools/tissue.js';
 import { CombTool } from './tools/comb.js';
 import { ScraperTool } from './tools/scraper.js';
 import { TweezersTool } from './tools/tweezers.js';
@@ -15,9 +19,11 @@ import { BrushTool } from './tools/brush.js';
 import { CareTools } from './tools/care.js';
 import { InspectController } from './inspect.js';
 import { AlbumStore } from './album.js';
-import { populateSummary, downloadSummaryImage } from './summary.js';
+import { populateSummary, refreshSummaryZoneImages, downloadSummaryImage } from './summary.js';
 
-const TOOL_ORDER = ['comb', 'scraper', 'tweezers', 'vacuum', 'strip', 'brush'];
+const TOOL_ORDER = ['extractor', 'tissue', 'comb', 'scraper', 'tweezers', 'vacuum', 'strip', 'brush'];
+const SCALP_TARGET = new THREE.Vector3(0, 1.35, 0.1);
+const FACE_TARGET = new THREE.Vector3(0, -2.95, 5.25);
 
 function buildStudioEnvironment(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -40,6 +46,7 @@ function buildStudioEnvironment(renderer) {
   makePanel(14, 14, 0xfffaf0, [0, 8, 0], [Math.PI / 2, 0, 0]);
   makePanel(12, 10, 0xf5e8d8, [-8, 2, 0], [0, Math.PI / 2, 0]);
   makePanel(12, 10, 0xe8eef5, [8, 2, 0], [0, -Math.PI / 2, 0]);
+  makePanel(12, 10, 0xfff3e6, [0, -2, 14], [0, Math.PI, 0]);
 
   const rt = pmrem.fromScene(envScene, 0.04);
   pmrem.dispose();
@@ -83,34 +90,34 @@ class ScalpApp {
     this.scene.environment = this._envRT.texture;
 
     this.camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 100);
-    this.camTarget = new THREE.Vector3(0, 1.35, 0.1);
-    this.camYaw = 0.08;
-    this.camPitch = 0.62; // elevation from vertical
-    this.camDist = this._getDefaultCamDist();
+    this.camTarget = FACE_TARGET.clone();
+    this.camYaw = 0.12;
+    this.camPitch = 1.44;
+    this.camDist = this._getDefaultCamDist('face');
+    this._camAnim = null;
     this._updateCameraProjection();
-    this._updateCamera();
 
-    // Studio 3-point raking lighting for crisp macro hair, skin, and flake relief
-    const hemi = new THREE.HemisphereLight(0xfff9f0, 0xb8a898, 0.78);
+    // Studio 3-point raking lighting illuminating both crown AND front face cleanly
+    const hemi = new THREE.HemisphereLight(0xfff9f0, 0xb8a898, 0.82);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff4e8, 1.85);
-    key.position.set(6.2, 7.2, 4.2);
+    const key = new THREE.DirectionalLight(0xfff4e8, 1.75);
+    key.position.set(5.8, 6.2, 8.8);
     key.castShadow = true;
     const shadowRes = isMobileViewport ? 1024 : 2048;
     key.shadow.mapSize.set(shadowRes, shadowRes);
     key.shadow.bias = -0.0004;
     key.shadow.camera.near = 1;
-    key.shadow.camera.far = 25;
-    key.shadow.camera.left = -7;
-    key.shadow.camera.right = 7;
-    key.shadow.camera.top = 7;
-    key.shadow.camera.bottom = -7;
+    key.shadow.camera.far = 30;
+    key.shadow.camera.left = -8;
+    key.shadow.camera.right = 8;
+    key.shadow.camera.top = 8;
+    key.shadow.camera.bottom = -8;
     this.keyLight = key;
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0xeef5ff, 0.78);
-    rim.position.set(-5.5, 4.5, -5.2);
+    const rim = new THREE.DirectionalLight(0xeef5ff, 0.82);
+    rim.position.set(-5.8, 3.8, -5.2);
     this.scene.add(rim);
 
     // Core 3D world container (hidden during 3D trophy inspection)
@@ -118,12 +125,20 @@ class ScalpApp {
     this.scene.add(this.worldGroup);
 
     this.scalp = new ScalpSystem();
+    this.face = new FaceSystem();
     this.hair = new HairSystem();
     this.flakes = new FlakeSystem(this.scalp);
-    this.worldGroup.add(this.scalp.group, this.hair.group, this.flakes.group);
+    this.plugs = new PlugSystem(this.face);
+    this.worldGroup.add(
+      this.scalp.group,
+      this.face.group,
+      this.hair.group,
+      this.flakes.group,
+      this.plugs.group
+    );
 
     // Subtle tool contact ring for precision aim (especially helpful with mobile finger offset)
-    const ringGeo = new THREE.RingGeometry(0.18, 0.23, 28);
+    const ringGeo = new THREE.RingGeometry(0.16, 0.21, 28);
     ringGeo.rotateX(-Math.PI / 2);
     this.contactRing = new THREE.Mesh(
       ringGeo,
@@ -138,17 +153,21 @@ class ScalpApp {
     this.contactRing.visible = false;
     this.worldGroup.add(this.contactRing);
 
-    // Tools
+    // All 8 tools + steam towel + care tools
     this.towel = new TowelTool();
+    this.extractor = new ExtractorTool();
+    this.tissue = new TissueTool();
     this.comb = new CombTool();
     this.scraper = new ScraperTool();
     this.tweezers = new TweezersTool();
     this.vacuum = new VacuumTool();
-    this.strip = new StripTool(this.flakes);
+    this.strip = new StripTool(this.flakes, this.plugs);
     this.brush = new BrushTool();
     this.care = new CareTools();
     this.worldGroup.add(
       this.towel.group,
+      this.extractor.group,
+      this.tissue.group,
       this.comb.group,
       this.scraper.group,
       this.tweezers.group,
@@ -166,11 +185,13 @@ class ScalpApp {
     this.pointers = new Map();
     this.gestureMode = 'idle'; // idle | tool | orbit | pinch | inspect
     this.activePointerId = null;
-    this.lastHit = new THREE.Vector3(0, getScalpHeight(0, 0), 0);
-    this.lastHitNormal = getScalpNormal(0, 0);
+    this.lastHit = new THREE.Vector3(0, -3.4, getFaceZ(0, -3.4));
+    this.lastHitNormal = getFaceNormal(0, -3.4);
+    this.lastHitZone = 'face';
     this.prevHit = null;
     this.lastPtr = { x: 0, y: 0 };
     this.grabbedPlaque = null;
+    this.grabbedPlug = null;
     this.grabStartPos = new THREE.Vector3();
     this.stripDragStartY = 0;
     this.stripDragArmed = false;
@@ -186,6 +207,7 @@ class ScalpApp {
     this._lastPinchDist = 0;
 
     this._bindWebGLContextEvents();
+    this._resetCamera(this.state.startZone, false);
     this._buildPreviewWorld();
     this._bindUI();
     this._bindCanvas();
@@ -231,10 +253,32 @@ class ScalpApp {
   _buildPreviewWorld() {
     const preset = CLIENT_PRESETS[this.state.presetId];
     this.scalp.reset(preset, this.state.settings);
+    this.face.reset(preset, this.state.settings);
     this.hair.build(this.state.settings.quality);
-    const total = this.flakes.generate(preset, this.state.amountId, this.state.settings);
-    this.state.stats.totalInitial = total;
-    this._updateCounters(total);
+
+    const scalpCount = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    const faceCount = this.plugs.generate(preset, this.state.amountId, this.state.settings);
+    this.state.stats.scalpInitial = scalpCount;
+    this.state.stats.faceInitial = faceCount;
+    this.state.stats.totalInitial = scalpCount + faceCount;
+    this._updateCounters();
+  }
+
+  _getZonePose(zone) {
+    if (zone === 'face') {
+      return {
+        yaw: 0.12,
+        pitch: 1.46,
+        dist: this._getDefaultCamDist('face'),
+        target: FACE_TARGET.clone(),
+      };
+    }
+    return {
+      yaw: 0.08,
+      pitch: 0.62,
+      dist: this._getDefaultCamDist('scalp'),
+      target: SCALP_TARGET.clone(),
+    };
   }
 
   _updateCamera() {
@@ -248,8 +292,14 @@ class ScalpApp {
     this.camera.lookAt(this.camTarget);
   }
 
-  _getDefaultCamDist() {
+  _getDefaultCamDist(zone = this.state.activeZone) {
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    if (zone === 'face') {
+      if (aspect < 0.85) {
+        return THREE.MathUtils.clamp(9.4 + (0.85 - aspect) * 6.4, 10.6, 12.6);
+      }
+      return 8.6;
+    }
     if (aspect < 0.85) {
       return THREE.MathUtils.clamp(11.2 + (0.85 - aspect) * 6.8, 12.6, 14.4);
     }
@@ -263,11 +313,81 @@ class ScalpApp {
     this.camera.updateProjectionMatrix();
   }
 
-  _resetCamera() {
-    this.camYaw = 0.08;
-    this.camPitch = 0.62;
-    this.camDist = this._getDefaultCamDist();
-    this._updateCamera();
+  _resetCamera(zone = this.state.activeZone, animate = true) {
+    const pose = this._getZonePose(zone);
+    this.focusZone(zone, { animate, forcePose: pose });
+  }
+
+  focusZone(zone, opts = {}) {
+    const animate = opts.animate !== false;
+    const prevZone = this.state.activeZone;
+    this.state.activeZone = zone;
+
+    const pose = opts.forcePose || this._getZonePose(zone);
+    if (animate) {
+      this._camAnim = {
+        elapsed: 0,
+        duration: 0.42,
+        fromYaw: this.camYaw,
+        fromPitch: this.camPitch,
+        fromDist: this.camDist,
+        fromTarget: this.camTarget.clone(),
+        toYaw: pose.yaw,
+        toPitch: pose.pitch,
+        toDist: pose.dist,
+        toTarget: pose.target.clone(),
+      };
+    } else {
+      this._camAnim = null;
+      this.camYaw = pose.yaw;
+      this.camPitch = pose.pitch;
+      this.camDist = pose.dist;
+      this.camTarget.copy(pose.target);
+      this._updateCamera();
+    }
+
+    if (this.lastHit && this.lastHitNormal) {
+      if (zone === 'face') {
+        this.lastHit.set(0, -3.4, getFaceZ(0, -3.4));
+        this.lastHitNormal.copy(getFaceNormal(0, -3.4));
+        this.lastHitZone = 'face';
+      } else {
+        this.lastHit.set(0, getScalpHeight(0, 0), 0);
+        this.lastHitNormal.copy(getScalpNormal(0, 0));
+        this.lastHitZone = 'scalp';
+      }
+    }
+
+    if (prevZone !== zone) {
+      this._onZoneChanged(zone);
+    }
+    this._syncZoneUI();
+    this._updateCounters();
+  }
+
+  _onZoneChanged(zone) {
+    if (this.state.phase === 'extract') {
+      const tId = this.state.activeTool;
+      if (zone === 'face' && (tId === 'comb' || tId === 'brush')) {
+        this.selectTool('extractor');
+      } else if (zone === 'scalp' && (tId === 'extractor' || tId === 'tissue')) {
+        this.selectTool('comb');
+      } else if (tId === 'strip') {
+        this._applyNewStrip();
+      }
+    } else if (this.state.phase === 'care') {
+      this.care.setStep(this.state.careStep, zone);
+    }
+  }
+
+  _syncZoneUI() {
+    const z = this.state.activeZone;
+    document.getElementById('btn-view-face')?.classList.toggle('active', z === 'face');
+    document.getElementById('btn-view-scalp')?.classList.toggle('active', z === 'scalp');
+    const tag = document.getElementById('cnt-zone-tag');
+    if (tag) {
+      tag.textContent = t(this.state.lang, z === 'face' ? 'zoneFaceShort' : 'zoneScalpShort');
+    }
   }
 
   _onResize() {
@@ -283,6 +403,18 @@ class ScalpApp {
         this.sound.unlock();
         this.sound.playClick();
         this.applyLanguage(btn.dataset.lang);
+      });
+    });
+
+    // Start zone focus chips
+    document.querySelectorAll('#zone-grid .choice-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        document.querySelectorAll('#zone-grid .choice-chip').forEach((c) => c.classList.remove('active'));
+        chip.classList.add('active');
+        this.state.startZone = chip.dataset.zone;
+        this.focusZone(this.state.startZone, { animate: true });
       });
     });
 
@@ -325,6 +457,20 @@ class ScalpApp {
       this.startSession();
     });
 
+    // Quick view switchers in HUD
+    document.getElementById('btn-view-face').addEventListener('click', () => {
+      this.sound.playClick();
+      this.state.orbitMode = false;
+      this._syncOrbitUI();
+      this.focusZone('face', { animate: true });
+    });
+    document.getElementById('btn-view-scalp').addEventListener('click', () => {
+      this.sound.playClick();
+      this.state.orbitMode = false;
+      this._syncOrbitUI();
+      this.focusZone('scalp', { animate: true });
+    });
+
     // Album open/close
     document.getElementById('btn-start-album').addEventListener('click', () => this.openAlbum());
     document.getElementById('btn-sum-album').addEventListener('click', () => this.openAlbum());
@@ -354,7 +500,7 @@ class ScalpApp {
     });
     document.getElementById('btn-reset-cam').addEventListener('click', () => {
       this.sound.playClick();
-      this._resetCamera();
+      this._resetCamera(this.state.activeZone, true);
     });
 
     // Tool drawer
@@ -405,7 +551,7 @@ class ScalpApp {
     });
     document.getElementById('btn-refill').addEventListener('click', () => {
       this.sound.playClick();
-      this._refillFlakes();
+      this._refillAll();
       document.getElementById('settings-modal').classList.add('hidden');
     });
     document.getElementById('btn-reset-settings').addEventListener('click', () => {
@@ -419,6 +565,7 @@ class ScalpApp {
       this.state.settings.hardness = p.hardness;
       this.sound.setConfig({ volume: this.state.settings.volume, style: this.state.settings.soundStyle });
       this.scalp.applyVisualSettings(this.state.settings);
+      this.face.applyVisualSettings(this.state.settings);
       this.renderSettingsBody();
     });
 
@@ -449,7 +596,7 @@ class ScalpApp {
     document.getElementById('btn-care-next').addEventListener('click', () => {
       this.sound.playClick();
       this.state.careStep = this.state.careStep === 'dropper' ? 'massager' : 'dropper';
-      this.care.setStep(this.state.careStep);
+      this.care.setStep(this.state.careStep, this.state.activeZone);
       this._syncCareUI();
     });
     document.getElementById('btn-care-done').addEventListener('click', () => {
@@ -463,10 +610,20 @@ class ScalpApp {
       this.closeInspection();
     });
 
+    // Summary zone switcher
+    document.querySelectorAll('#sum-zone-switch .choice-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sound.playClick();
+        this.state.snapshots.summaryZone = btn.dataset.sumZone;
+        refreshSummaryZoneImages(this.state);
+      });
+    });
+
     // Summary actions
     document.getElementById('btn-save-card').addEventListener('click', () => {
       this.sound.playClick();
-      downloadSummaryImage(this.state, this.flakes.getRemainingCount());
+      const rem = this.flakes.getRemainingCount() + this.plugs.getRemainingCount();
+      downloadSummaryImage(this.state, rem);
     });
     document.getElementById('btn-play-again').addEventListener('click', () => {
       this.sound.playClick();
@@ -481,6 +638,7 @@ class ScalpApp {
     this.gestureMode = 'idle';
     this.activePointerId = null;
     this.grabbedPlaque = null;
+    this.grabbedPlug = null;
     this.stripDragArmed = false;
     this.prevHit = null;
     this._lastPinchDist = 0;
@@ -519,6 +677,7 @@ class ScalpApp {
       }
 
       if (e.button === 2 || this.state.orbitMode) {
+        this._camAnim = null;
         this.gestureMode = 'orbit';
         this.activePointerId = e.pointerId;
         return;
@@ -528,13 +687,14 @@ class ScalpApp {
       this.activePointerId = e.pointerId;
       this._lastMoveMs = performance.now();
       const coords = this._effectiveToolCoords(e.clientX, e.clientY, e.pointerType);
-      const hit = this._raycastScalp(coords.x, coords.y);
+      const hit = this._raycastHead(coords.x, coords.y);
       if (hit) {
         this.lastHit.copy(hit.point);
-        this.lastHitNormal.copy(getScalpNormal(hit.point.x, hit.point.z));
+        this.lastHitNormal.copy(hit.normal);
+        this.lastHitZone = hit.zone;
         this.prevHit = hit.point.clone();
         this.stripDragStartY = coords.y;
-        this._handleToolDown(hit.point);
+        this._handleToolDown(hit.point, hit.normal, hit.zone);
       } else {
         this.prevHit = null;
       }
@@ -557,7 +717,7 @@ class ScalpApp {
         const distNow = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         if (this._lastPinchDist) {
           const delta = distNow - this._lastPinchDist;
-          this.camDist = THREE.MathUtils.clamp(this.camDist - delta * 0.025, 5.2, 16.5);
+          this.camDist = THREE.MathUtils.clamp(this.camDist - delta * 0.025, 4.6, 16.5);
           this._updateCamera();
         }
         this._lastPinchDist = distNow;
@@ -565,10 +725,24 @@ class ScalpApp {
       }
 
       if (this.gestureMode === 'orbit' && e.pointerId === this.activePointerId) {
+        this._camAnim = null;
         const dx = e.clientX - this.lastPtr.x;
         const dy = e.clientY - this.lastPtr.y;
         this.camYaw -= dx * 0.008;
-        this.camPitch = THREE.MathUtils.clamp(this.camPitch - dy * 0.007, 0.14, 1.32);
+        this.camPitch = THREE.MathUtils.clamp(this.camPitch - dy * 0.007, 0.14, 1.72);
+
+        // Smoothly pivot camTarget between Scalp crown and Face nose when rotating vertically
+        const blend = THREE.MathUtils.smoothstep(this.camPitch, 0.88, 1.32);
+        this.camTarget.lerpVectors(SCALP_TARGET, FACE_TARGET, blend);
+
+        const inferredZone = this.camPitch > 1.08 ? 'face' : 'scalp';
+        if (inferredZone !== this.state.activeZone) {
+          this.state.activeZone = inferredZone;
+          this._onZoneChanged(inferredZone);
+          this._syncZoneUI();
+          this._updateCounters();
+        }
+
         this._updateCamera();
         this.lastPtr = { x: e.clientX, y: e.clientY };
         return;
@@ -577,12 +751,13 @@ class ScalpApp {
       if (this.state.phase !== 'extract' && this.state.phase !== 'care') return;
 
       const coords = this._effectiveToolCoords(e.clientX, e.clientY, e.pointerType);
-      const hit = this._raycastScalp(coords.x, coords.y);
+      const hit = this._raycastHead(coords.x, coords.y);
       if (hit) {
         this.lastHit.copy(hit.point);
-        this.lastHitNormal.copy(getScalpNormal(hit.point.x, hit.point.z));
+        this.lastHitNormal.copy(hit.normal);
+        this.lastHitZone = hit.zone;
         if (this.gestureMode === 'tool' && e.pointerId === this.activePointerId) {
-          this._handleToolMove(hit.point, coords.y);
+          this._handleToolMove(hit.point, hit.normal, hit.zone, coords.y);
         }
         this.prevHit = hit.point.clone();
       } else if (this.gestureMode === 'tool' && e.pointerId === this.activePointerId) {
@@ -596,7 +771,6 @@ class ScalpApp {
       if (this.pointers.size === 0) {
         this._endActiveGesture();
       } else if (this.gestureMode === 'pinch' && this.pointers.size < 2) {
-        // Require a fresh tap after pinch ends so leftover finger doesn't suddenly scrape/orbit
         this._endActiveGesture();
       } else if (e.pointerId === this.activePointerId) {
         this._endActiveGesture();
@@ -619,58 +793,119 @@ class ScalpApp {
     this.canvas.addEventListener('wheel', (e) => {
       if (this.state.phase === 'start' || this.state.phase === 'summary') return;
       e.preventDefault();
-      this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.008, 5.2, 16.5);
+      this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.008, 4.6, 16.5);
       this._updateCamera();
     }, { passive: false });
   }
 
-  _raycastScalp(clientX, clientY) {
+  _raycastHead(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
     this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.ndc, this.camera);
-    const hits = this.raycaster.intersectObject(this.scalp.mesh, false);
-    return hits.length > 0 ? hits[0] : null;
+    const hits = this.raycaster.intersectObjects([this.scalp.mesh, this.face.mesh], false);
+    if (hits.length === 0) return null;
+    const h = hits[0];
+    const zone = h.object === this.face.mesh ? 'face' : 'scalp';
+    const normal = zone === 'face'
+      ? getFaceNormal(h.point.x, h.point.y)
+      : getScalpNormal(h.point.x, h.point.z);
+    return { zone, point: h.point, normal };
   }
 
-  _handleToolDown(point) {
+  _handleToolDown(point, normal, zone) {
     if (this.state.phase === 'care') {
       if (this.state.careStep === 'dropper') {
-        this._dropSerum(point);
+        this._dropSerum(point, normal, zone);
+      } else if (zone === 'face') {
+        this._massageTick(point, zone, 0.25);
       }
       return;
     }
 
     const tool = this.state.activeTool;
-    if (tool === 'tweezers') {
-      this.grabbedPlaque = this.flakes.findNearestPlaque(point, 0.85);
-      if (this.grabbedPlaque) {
-        this.grabStartPos.copy(point);
-        this.sound.playClick();
+    if (tool === 'extractor' && zone === 'face') {
+      this._runExtractorAt(point, 0.85);
+    } else if (tool === 'tweezers') {
+      if (zone === 'face') {
+        this.grabbedPlug = this.plugs.findNearestPullable(point, 0.72);
+        if (this.grabbedPlug) {
+          this.grabStartPos.copy(point);
+          this.sound.playClick();
+        }
+      } else {
+        this.grabbedPlaque = this.flakes.findNearestPlaque(point, 0.85);
+        if (this.grabbedPlaque) {
+          this.grabStartPos.copy(point);
+          this.sound.playClick();
+        }
       }
     } else if (tool === 'vacuum') {
       const lvl = this.state.toolOpts.vacuumPower === 'high' ? 3 : this.state.toolOpts.vacuumPower === 'med' ? 2 : 1;
       this.sound.setVacuumActive(true, lvl);
-      this._runVacuumAt(point);
+      this._runVacuumAt(point, zone);
     } else if (tool === 'strip') {
       this.stripDragArmed = this.strip.state === 'peeling' || this.strip.isNearPullTab(point);
     }
   }
 
-  _runVacuumAt(point) {
-    const lvl = this.state.toolOpts.vacuumPower === 'high' ? 1.35 : this.state.toolOpts.vacuumPower === 'med' ? 0.95 : 0.6;
-    const { sucked, looseCleared } = this.flakes.vacuumArea(point, 0.92, this.state.settings.vacuumPower * lvl, this.state.softness);
-    if (sucked.length > 0) {
-      this.vacuum.spawnIntake(sucked);
-      this._recordRemovals('vacuum', sucked);
-      this.sound.playScrapeTick(0.7, 'comb');
+  _runExtractorAt(point, mult = 1.0) {
+    const depth = this.state.toolOpts.extractorDepth === 'deep' ? 1.15 : 0.72;
+    const power = this.state.settings.combPower * depth * mult;
+    const res = this.plugs.squeezeArea(point, 0.56, power, this.state.softness, 'extractor', 0.68);
+    if (res.captured.length > 0) this.extractor.addResidue(res.captured);
+    if (res.poppedPimples > 0) {
+      this.state.stats.pimplesPopped += res.poppedPimples;
+      this.sound.playPop(true);
+      if (navigator.vibrate) navigator.vibrate(14);
+      const popped = res.removed.find((r) => r.kind === 'pimple');
+      if (popped) {
+        this._showToast(t(this.state.lang, 'pimplePopToast', { mm: popped.sizeMm.toFixed(1) }));
+      }
     }
-    if (looseCleared > 0) {
-      this.sound.playClick();
+    if (res.removed.length > 0) {
+      this._recordRemovals('extractor', 'face', res.removed);
+      if (res.poppedPimples === 0) this.sound.playScrapeTick(0.65, 'scraper');
     }
   }
 
-  _handleToolMove(point, effectiveY) {
+  _runVacuumAt(point, zone) {
+    const lvl = this.state.toolOpts.vacuumPower === 'high' ? 1.35 : this.state.toolOpts.vacuumPower === 'med' ? 0.95 : 0.6;
+    const power = this.state.settings.vacuumPower * lvl;
+    if (zone === 'face') {
+      const { sucked, looseCleared } = this.plugs.vacuumArea(point, 0.72, power, this.state.softness);
+      if (sucked.length > 0) {
+        this.vacuum.spawnIntake(sucked);
+        this._recordRemovals('vacuum', 'face', sucked);
+        this.sound.playScrapeTick(0.65, 'comb');
+      }
+      if (looseCleared > 0) this.sound.playClick();
+      return;
+    }
+
+    const { sucked, looseCleared } = this.flakes.vacuumArea(point, 0.92, power, this.state.softness);
+    if (sucked.length > 0) {
+      this.vacuum.spawnIntake(sucked);
+      this._recordRemovals('vacuum', 'scalp', sucked);
+      this.sound.playScrapeTick(0.7, 'comb');
+    }
+    if (looseCleared > 0) this.sound.playClick();
+  }
+
+  _massageTick(point, zone, distMoved) {
+    if (zone === 'face') {
+      this.face.hydrateAt(point.x, point.y, 1.35, 0.36);
+    } else {
+      this.scalp.hydrateAt(point.x, point.z, 1.35, 0.34);
+    }
+    this.state.usedMassager = true;
+    this.state.massagerProgress = Math.min(45, this.state.massagerProgress + Math.min(4.2, Math.max(0.18, distMoved) * 6.5));
+    this.state.hydration = Math.min(100, this.state.dropperProgress + this.state.massagerProgress);
+    this.sound.playScrapeTick(0.25, 'brush');
+    this._syncCareUI();
+  }
+
+  _handleToolMove(point, normal, zone, effectiveY) {
     const now = performance.now();
     const realDt = THREE.MathUtils.clamp((now - this._lastMoveMs) / 1000, 0.008, 0.1);
     this._lastMoveMs = now;
@@ -678,33 +913,31 @@ class ScalpApp {
     const distMoved = this.prevHit ? point.distanceTo(this.prevHit) : 0.06;
     const speed = Math.min(22, distMoved / realDt);
     const dragDir = this.prevHit ? point.clone().sub(this.prevHit) : null;
-    this.hair.setDeflection(point, true, 1.0);
+    if (zone === 'scalp') {
+      this.hair.setDeflection(point, true, 1.0);
+    } else {
+      this.hair.setDeflection(null, false);
+    }
 
     if (this.state.phase === 'care') {
       if (this.state.careStep === 'dropper') {
         if (now - this._lastDropAt > 140) {
-          this._dropSerum(point);
+          this._dropSerum(point, normal, zone);
         }
       } else {
-        this.scalp.hydrateAt(point.x, point.z, 1.35, 0.34);
-        this.state.usedMassager = true;
-        this.state.massagerProgress = Math.min(45, this.state.massagerProgress + Math.min(4.2, distMoved * 6.5));
-        this.state.hydration = Math.min(100, this.state.dropperProgress + this.state.massagerProgress);
-        this.sound.playScrapeTick(0.25, 'brush');
-        this._syncCareUI();
+        this._massageTick(point, zone, distMoved);
       }
       return;
     }
 
     const tool = this.state.activeTool;
 
-    // Sub-sample continuous sweep tools along fast trajectories so strokes never skip flakes
     const stepSamples = (fn) => {
-      if (!this.prevHit || distMoved <= 0.4) {
+      if (!this.prevHit || distMoved <= 0.36) {
         fn(point);
         return;
       }
-      const steps = Math.min(6, Math.ceil(distMoved / 0.38));
+      const steps = Math.min(6, Math.ceil(distMoved / 0.34));
       const tmp = new THREE.Vector3();
       for (let s = 1; s <= steps; s++) {
         tmp.lerpVectors(this.prevHit, point, s / steps);
@@ -712,44 +945,94 @@ class ScalpApp {
       }
     };
 
-    if (tool === 'comb') {
-      const depth = this.state.toolOpts.combDepth === 'deep' ? 1.08 : 0.65;
-      const power = this.state.settings.combPower * depth;
-      stepSamples((samplePt) => {
-        const res = this.flakes.scrapeArea(samplePt, 0.92, power, speed, this.state.softness, 'comb', 0.72, dragDir);
-        if (res.captured.length > 0) this.comb.addResidue(res.captured);
-        if (res.removed.length > 0) {
-          this._recordRemovals('comb', res.removed);
-          this.sound.playScrapeTick(0.8, 'comb');
-        }
-        if (res.shattered > 0) {
-          this.state.stats.brokeOff += res.shattered;
-          this.sound.playPop(false);
-        }
-      });
-      if (distMoved > 0.03) this.sound.playScrapeTick(0.3, 'comb');
+    if (tool === 'extractor') {
+      if (zone === 'face') {
+        stepSamples((samplePt) => this._runExtractorAt(samplePt, 0.72));
+        if (distMoved > 0.03) this.sound.playScrapeTick(0.26, 'scraper');
+      }
+    } else if (tool === 'tissue') {
+      if (zone === 'face') {
+        stepSamples((samplePt) => {
+          const res = this.plugs.wipeLooseArea(samplePt, 0.95);
+          this.face.cleanOilAt(samplePt.x, samplePt.y, 0.92, 0.28);
+          if (res.captured.length > 0) this.tissue.addResidue(res.captured);
+          if (res.removed.length > 0) {
+            this._recordRemovals('tissue', 'face', res.removed);
+          }
+        });
+        if (distMoved > 0.04) this.sound.playScrapeTick(0.28, 'brush');
+      }
+    } else if (tool === 'comb') {
+      if (zone === 'scalp') {
+        const depth = this.state.toolOpts.combDepth === 'deep' ? 1.08 : 0.65;
+        const power = this.state.settings.combPower * depth;
+        stepSamples((samplePt) => {
+          const res = this.flakes.scrapeArea(samplePt, 0.92, power, speed, this.state.softness, 'comb', 0.72, dragDir);
+          if (res.captured.length > 0) this.comb.addResidue(res.captured);
+          if (res.removed.length > 0) {
+            this._recordRemovals('comb', 'scalp', res.removed);
+            this.sound.playScrapeTick(0.8, 'comb');
+          }
+          if (res.shattered > 0) {
+            this.state.stats.brokeOff += res.shattered;
+            this.sound.playPop(false);
+          }
+        });
+        if (distMoved > 0.03) this.sound.playScrapeTick(0.3, 'comb');
+      }
     } else if (tool === 'scraper') {
       const vibe = this.state.toolOpts.scraperVibe;
       const boost = vibe ? 1.0 + this.state.settings.vibeBoost * 0.55 : 0.9;
       const power = this.state.settings.scraperEase * boost;
-      stepSamples((samplePt) => {
-        const res = this.flakes.scrapeArea(samplePt, 0.78, power, speed * 0.5, this.state.softness, 'scraper', 0.9, dragDir);
-        this.scalp.cleanOilAt(samplePt.x, samplePt.z, 0.75, vibe ? 0.32 : 0.18);
-        if (res.captured.length > 0) this.scraper.addResidue(res.captured);
-        if (res.removed.length > 0) {
-          this._recordRemovals('scraper', res.removed);
-          this.sound.playScrapeTick(0.9, 'scraper');
-        }
-      });
+      if (zone === 'face') {
+        stepSamples((samplePt) => {
+          const res = this.plugs.squeezeArea(samplePt, 0.8, power * 0.85, this.state.softness, 'scraper', 0.88);
+          this.face.cleanOilAt(samplePt.x, samplePt.y, 0.85, vibe ? 0.34 : 0.2);
+          if (res.captured.length > 0) this.scraper.addResidue(res.captured);
+          if (res.poppedPimples > 0) {
+            this.state.stats.pimplesPopped += res.poppedPimples;
+            this.sound.playPop(true);
+          }
+          if (res.removed.length > 0) {
+            this._recordRemovals('scraper', 'face', res.removed);
+            this.sound.playScrapeTick(0.85, 'scraper');
+          }
+        });
+      } else {
+        stepSamples((samplePt) => {
+          const res = this.flakes.scrapeArea(samplePt, 0.78, power, speed * 0.5, this.state.softness, 'scraper', 0.9, dragDir);
+          this.scalp.cleanOilAt(samplePt.x, samplePt.z, 0.75, vibe ? 0.32 : 0.18);
+          if (res.captured.length > 0) this.scraper.addResidue(res.captured);
+          if (res.removed.length > 0) {
+            this._recordRemovals('scraper', 'scalp', res.removed);
+            this.sound.playScrapeTick(0.9, 'scraper');
+          }
+        });
+      }
       if (distMoved > 0.03) this.sound.playScrapeTick(0.35, 'scraper');
     } else if (tool === 'tweezers') {
-      if (this.grabbedPlaque && !this.grabbedPlaque.removed) {
+      if (this.grabbedPlug && !this.grabbedPlug.removed) {
+        const pullDist = point.distanceTo(this.grabStartPos);
+        const res = this.plugs.pullPlugStep(this.grabbedPlug, pullDist, speed, this.state.softness);
+        if (res && res.status === 'intact') {
+          this.tweezers.holdPlug(res.plug);
+          this._recordRemovals('tweezers', 'face', [res.plug]);
+          this.sound.playPop(true);
+          if (navigator.vibrate) navigator.vibrate(12);
+          this.grabbedPlug = null;
+        } else if (res && res.status === 'shattered') {
+          this.state.stats.brokeOff += 1;
+          this.sound.playPop(false);
+          if (navigator.vibrate) navigator.vibrate([10, 20, 10]);
+          this.grabbedPlug = null;
+        }
+      } else if (this.grabbedPlaque && !this.grabbedPlaque.removed) {
         const pullDist = point.distanceTo(this.grabStartPos);
         const pullDir = point.clone().sub(this.grabStartPos);
         const res = this.flakes.peelPlaqueStep(this.grabbedPlaque, pullDist, speed, this.state.softness, pullDir);
         if (res && res.status === 'intact') {
           this.tweezers.holdPlaque(res.plaque);
-          this._recordRemovals('tweezers', [{ kind: 'plaque', sizeMm: res.plaque.sizeMm, intact: true }]);
+          this._recordRemovals('tweezers', 'scalp', [{ kind: 'plaque', sizeMm: res.plaque.sizeMm, intact: true }]);
           this.sound.playPop(true);
           if (navigator.vibrate) navigator.vibrate(12);
           this.grabbedPlaque = null;
@@ -761,38 +1044,45 @@ class ScalpApp {
         }
       }
     } else if (tool === 'vacuum') {
-      stepSamples((samplePt) => this._runVacuumAt(samplePt));
+      stepSamples((samplePt) => this._runVacuumAt(samplePt, zone));
     } else if (tool === 'strip') {
       if ((this.strip.state === 'ready' || this.strip.state === 'peeling') && this.stripDragArmed) {
         const dy = this.stripDragStartY - effectiveY;
         this.stripDragStartY = effectiveY;
         if (dy > 0) {
-          const step = Math.min(0.18, dy * 0.0036);
+          const step = Math.min(0.18, dy * 0.0042);
+          const stripZone = this.strip.zone;
           this.strip.peelStep(step, this.state.softness, (picked) => {
-            this._recordRemovals('strip', picked);
+            this._recordRemovals('strip', stripZone, picked);
             this.sound.playScrapeTick(0.95, 'comb');
           });
         }
       }
     } else if (tool === 'brush') {
-      stepSamples((samplePt) => {
-        const { fineSwept, swept } = this.flakes.sweepLooseArea(samplePt, 1.15);
-        if (fineSwept > 0) {
-          const arr = Array.from({ length: fineSwept }, () => ({ kind: 'fine', sizeMm: 1.0 }));
-          this._recordRemovals('brush', arr);
-        }
-        if (swept > 0 || fineSwept > 0) {
-          this.sound.playScrapeTick(0.35, 'brush');
-        }
-      });
-      if (distMoved > 0.04) this.sound.playScrapeTick(0.28, 'brush');
+      if (zone === 'scalp') {
+        stepSamples((samplePt) => {
+          const { fineSwept, swept } = this.flakes.sweepLooseArea(samplePt, 1.15);
+          if (fineSwept > 0) {
+            const arr = Array.from({ length: fineSwept }, () => ({ kind: 'fine', sizeMm: 1.0 }));
+            this._recordRemovals('brush', 'scalp', arr);
+          }
+          if (swept > 0 || fineSwept > 0) {
+            this.sound.playScrapeTick(0.35, 'brush');
+          }
+        });
+        if (distMoved > 0.04) this.sound.playScrapeTick(0.28, 'brush');
+      }
     }
   }
 
-  _dropSerum(point) {
+  _dropSerum(point, normal, zone) {
     this._lastDropAt = performance.now();
-    this.care.spawnDroplet(point);
-    this.scalp.hydrateAt(point.x, point.z, 1.15, 0.42);
+    this.care.spawnDroplet(point, normal);
+    if (zone === 'face') {
+      this.face.hydrateAt(point.x, point.y, 1.15, 0.42);
+    } else {
+      this.scalp.hydrateAt(point.x, point.z, 1.15, 0.42);
+    }
     this.state.usedDropper = true;
     this.state.dropperProgress = Math.min(55, this.state.dropperProgress + 5.5);
     this.state.hydration = Math.min(100, this.state.dropperProgress + this.state.massagerProgress);
@@ -800,9 +1090,14 @@ class ScalpApp {
     this._syncCareUI();
   }
 
-  _recordRemovals(toolKey, items) {
+  _recordRemovals(toolKey, zone, items) {
     this.state.stats[toolKey] += items.length;
     this.state.stats.removedTotal += items.length;
+    if (zone === 'face') {
+      this.state.stats.faceRemoved += items.length;
+    } else {
+      this.state.stats.scalpRemoved += items.length;
+    }
 
     let newRecord = 0;
     for (const it of items) {
@@ -826,6 +1121,7 @@ class ScalpApp {
 
   startSession() {
     this.state.phase = 'steam';
+    this.state.activeZone = this.state.startZone;
     this.state.softness = 0;
     this.state.steamState = 'skipped';
     this.state.hydration = 0;
@@ -835,25 +1131,45 @@ class ScalpApp {
     this.state.usedMassager = false;
     this.state.careStep = 'dropper';
     this.state.orbitMode = false;
-    this.state.snapshots = { before: null, after: null, trophy: null, trophyLabel: '' };
+    this.state.snapshots = {
+      beforeFace: null,
+      beforeScalp: null,
+      afterFace: null,
+      afterScalp: null,
+      summaryZone: this.state.startZone,
+      trophy: null,
+      trophyLabel: '',
+    };
     this.steamElapsed = 0;
     this._endActiveGesture();
 
+    this.extractor.clearResidue();
+    this.tissue.clearResidue();
     this.comb.clearResidue();
     this.scraper.clearResidue();
     this.vacuum.clearResidue();
+    this.tweezers.releaseHeld();
     this.strip.hide();
     this.care.hide();
 
     const preset = CLIENT_PRESETS[this.state.presetId];
     this.scalp.reset(preset, this.state.settings);
+    this.face.reset(preset, this.state.settings);
     this.hair.build(this.state.settings.quality);
-    const total = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    const scalpTotal = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    const faceTotal = this.plugs.generate(preset, this.state.amountId, this.state.settings);
 
     this.state.stats = {
-      totalInitial: total,
+      totalInitial: scalpTotal + faceTotal,
+      faceInitial: faceTotal,
+      scalpInitial: scalpTotal,
       removedTotal: 0,
+      faceRemoved: 0,
+      scalpRemoved: 0,
+      pimplesPopped: 0,
       longestMm: 0,
+      extractor: 0,
+      tissue: 0,
       comb: 0,
       scraper: 0,
       strip: 0,
@@ -865,8 +1181,9 @@ class ScalpApp {
       endTimeMs: 0,
     };
 
-    this._resetCamera();
-    this._updateCounters(total);
+    this._resetCamera(this.state.startZone, false);
+    this._syncZoneUI();
+    this._updateCounters();
 
     document.getElementById('start-screen').classList.remove('active');
     document.getElementById('summary-screen').classList.remove('active');
@@ -893,12 +1210,13 @@ class ScalpApp {
 
     document.getElementById('steam-panel').classList.add('hidden');
     this.towel.startRemove(() => {
-      // Capture canonical Before snapshot once towel clears
-      this.state.snapshots.before = this._captureCanonicalSnapshot();
+      // Capture canonical Before snapshots for BOTH face & scalp once towels lift off
+      this.state.snapshots.beforeFace = this._captureCanonicalSnapshot('face');
+      this.state.snapshots.beforeScalp = this._captureCanonicalSnapshot('scalp');
       this.state.phase = 'extract';
       document.getElementById('tool-controls').classList.remove('hidden');
       document.getElementById('btn-to-care').classList.remove('hidden');
-      this.selectTool('comb');
+      this.selectTool(this.state.activeZone === 'face' ? 'extractor' : 'comb');
     });
   }
 
@@ -916,7 +1234,7 @@ class ScalpApp {
     document.getElementById('btn-to-care').classList.add('hidden');
     document.getElementById('care-panel').classList.remove('hidden');
 
-    this.care.setStep('dropper');
+    this.care.setStep('dropper', this.state.activeZone);
     this._syncCareUI();
   }
 
@@ -931,15 +1249,30 @@ class ScalpApp {
     document.getElementById('hud').classList.add('hidden');
     document.getElementById('care-panel').classList.add('hidden');
 
-    this.state.snapshots.after = this._captureCanonicalSnapshot();
+    this.state.snapshots.afterFace = this._captureCanonicalSnapshot('face');
+    this.state.snapshots.afterScalp = this._captureCanonicalSnapshot('scalp');
+
+    const st = this.state.stats;
+    this.state.snapshots.summaryZone =
+      st.faceRemoved > st.scalpRemoved
+        ? 'face'
+        : st.scalpRemoved > st.faceRemoved
+          ? 'scalp'
+          : this.state.startZone;
 
     // Ensure trophy snapshot exists even if user never clicked Look
     if (!this.state.snapshots.trophy) {
-      const cloth = this.comb.createClothTrophy();
-      this._captureOffscreenTrophy(cloth, t(this.state.lang, 'inspect.cloth'));
+      if (st.faceRemoved >= st.scalpRemoved) {
+        const wipe = this.extractor.createWipeTrophy();
+        this._captureOffscreenTrophy(wipe, t(this.state.lang, 'inspect.extractorWipe'));
+      } else {
+        const cloth = this.comb.createClothTrophy();
+        this._captureOffscreenTrophy(cloth, t(this.state.lang, 'inspect.cloth'));
+      }
     }
 
-    populateSummary(this.state, this.flakes.getRemainingCount());
+    const remTotal = this.flakes.getRemainingCount() + this.plugs.getRemainingCount();
+    populateSummary(this.state, remTotal);
     document.getElementById('summary-screen').classList.add('active');
     this._needsStaticRender = false;
   }
@@ -950,18 +1283,21 @@ class ScalpApp {
     document.getElementById('hud').classList.add('hidden');
     document.getElementById('start-screen').classList.add('active');
     this.state.phase = 'start';
-    this._resetCamera();
+    this._resetCamera(this.state.startZone, false);
     this._buildPreviewWorld();
     this._needsStaticRender = true;
   }
 
-  _captureCanonicalSnapshot() {
+  _captureCanonicalSnapshot(zone = 'scalp') {
     this.scalp.flush(Infinity, true);
+    this.face.flush(Infinity, true);
     const savedPos = this.camera.position.clone();
     const savedAspect = this.camera.aspect;
     const savedFov = this.camera.fov;
     const savedRingVis = this.contactRing.visible;
     const savedVis = {
+      extractor: this.extractor.group.visible,
+      tissue: this.tissue.group.visible,
       comb: this.comb.group.visible,
       scraper: this.scraper.group.visible,
       tweezers: this.tweezers.group.visible,
@@ -977,8 +1313,13 @@ class ScalpApp {
     this.camera.fov = 40;
     this.camera.aspect = 4 / 3;
     this.camera.updateProjectionMatrix();
-    this.camera.position.set(0.25, 8.2, 5.4);
-    this.camera.lookAt(0, 1.45, 0.05);
+    if (zone === 'face') {
+      this.camera.position.set(0.85, -2.25, 13.3);
+      this.camera.lookAt(0, -3.1, 6.2);
+    } else {
+      this.camera.position.set(0.25, 8.2, 5.4);
+      this.camera.lookAt(0, 1.45, 0.05);
+    }
     this.renderer.render(this.scene, this.camera);
 
     const src = this.renderer.domElement;
@@ -994,6 +1335,8 @@ class ScalpApp {
     this.camera.updateProjectionMatrix();
     this.camera.position.copy(savedPos);
     this.camera.lookAt(this.camTarget);
+    this.extractor.group.visible = savedVis.extractor;
+    this.tissue.group.visible = savedVis.tissue;
     this.comb.group.visible = savedVis.comb;
     this.scraper.group.visible = savedVis.scraper;
     this.tweezers.group.visible = savedVis.tweezers;
@@ -1052,6 +1395,8 @@ class ScalpApp {
   }
 
   _hideAllExtractTools() {
+    this.extractor.group.visible = false;
+    this.tissue.group.visible = false;
     this.comb.group.visible = false;
     this.scraper.group.visible = false;
     this.tweezers.group.visible = false;
@@ -1066,12 +1411,25 @@ class ScalpApp {
     this._hideAllExtractTools();
     this.sound.setVacuumActive(false);
 
-    if (toolId === 'comb') this.comb.group.visible = true;
-    else if (toolId === 'scraper') this.scraper.group.visible = true;
-    else if (toolId === 'tweezers') this.tweezers.group.visible = true;
-    else if (toolId === 'vacuum') this.vacuum.group.visible = true;
-    else if (toolId === 'brush') this.brush.group.visible = true;
-    else if (toolId === 'strip') {
+    if (toolId === 'extractor') {
+      this.extractor.group.visible = true;
+      if (this.state.activeZone !== 'face') this.focusZone('face', { animate: true });
+    } else if (toolId === 'tissue') {
+      this.tissue.group.visible = true;
+      if (this.state.activeZone !== 'face') this.focusZone('face', { animate: true });
+    } else if (toolId === 'comb') {
+      this.comb.group.visible = true;
+      if (this.state.activeZone !== 'scalp') this.focusZone('scalp', { animate: true });
+    } else if (toolId === 'scraper') {
+      this.scraper.group.visible = true;
+    } else if (toolId === 'tweezers') {
+      this.tweezers.group.visible = true;
+    } else if (toolId === 'vacuum') {
+      this.vacuum.group.visible = true;
+    } else if (toolId === 'brush') {
+      this.brush.group.visible = true;
+      if (this.state.activeZone !== 'scalp') this.focusZone('scalp', { animate: true });
+    } else if (toolId === 'strip') {
       this._applyNewStrip();
     }
 
@@ -1082,12 +1440,16 @@ class ScalpApp {
   }
 
   _applyNewStrip() {
-    this.strip.apply(this.state.toolOpts.stripSize, (captured) => {
+    const zone = this.state.activeZone;
+    this.strip.apply(this.state.toolOpts.stripSize, zone, (captured) => {
       const trophy = this.strip.createTrophyMesh();
-      this.openInspection(trophy, t(this.state.lang, 'inspect.strip'), captured.length, {
+      const titleKey = zone === 'face' ? 'inspect.noseStrip' : 'inspect.strip';
+      this.openInspection(trophy, t(this.state.lang, titleKey), captured.length, {
         rotX: 0.78,
         rotY: 0.25,
-        distance: this.state.toolOpts.stripSize === 'large' ? 7.2 : 5.6,
+        distance: zone === 'face'
+          ? (this.state.toolOpts.stripSize === 'large' ? 7.9 : 6.7)
+          : (this.state.toolOpts.stripSize === 'large' ? 6.8 : 5.4),
         onAfterClose: () => {
           this.strip.hide();
         },
@@ -1130,7 +1492,48 @@ class ScalpApp {
       box.appendChild(b);
     };
 
-    if (tool === 'comb') {
+    if (tool === 'extractor') {
+      addBtn(t(lang, 'sub.lightPress'), this.state.toolOpts.extractorDepth === 'light', () => {
+        this.state.toolOpts.extractorDepth = 'light';
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.deepPress'), this.state.toolOpts.extractorDepth === 'deep', () => {
+        this.state.toolOpts.extractorDepth = 'deep';
+        this._renderSubControls();
+      });
+      addBtn(t(lang, 'sub.look'), false, () => {
+        this.openInspection(this.extractor.createInspectClone(), t(lang, 'inspect.extractor'), this.extractor.getResidueCount(), {
+          rotX: 0.35,
+          rotY: 0.45,
+          distance: 4.0,
+        });
+      });
+      addBtn(t(lang, 'sub.wipe'), false, () => {
+        const cloth = this.extractor.createWipeTrophy();
+        const cnt = this.extractor.getResidueCount();
+        this.openInspection(cloth, t(lang, 'inspect.extractorWipe'), cnt, {
+          rotX: 0.85,
+          rotY: 0.25,
+          distance: 4.5,
+          onAfterClose: () => this.extractor.clearResidue(),
+        });
+      });
+    } else if (tool === 'tissue') {
+      const hint = document.createElement('span');
+      hint.className = 'pill-btn subtle small';
+      hint.textContent = t(lang, 'sub.tissueHint');
+      box.appendChild(hint);
+      addBtn(t(lang, 'sub.look'), false, () => {
+        this.openInspection(this.tissue.createInspectClone(), t(lang, 'inspect.tissue'), this.tissue.getResidueCount(), {
+          rotX: 0.25,
+          rotY: 0.35,
+          distance: 3.6,
+        });
+      });
+      addBtn(t(lang, 'sub.freshTissue'), false, () => {
+        this.tissue.clearResidue();
+      });
+    } else if (tool === 'comb') {
       addBtn(t(lang, 'sub.lightScrape'), this.state.toolOpts.combDepth === 'light', () => {
         this.state.toolOpts.combDepth = 'light';
         this._renderSubControls();
@@ -1258,8 +1661,10 @@ class ScalpApp {
     document.getElementById('btn-care-done').classList.toggle('hidden', !(this.state.usedDropper || this.state.usedMassager || pct >= 15));
   }
 
-  _refillFlakes() {
+  _refillAll() {
     this._endActiveGesture();
+    this.extractor.clearResidue();
+    this.tissue.clearResidue();
     this.comb.clearResidue();
     this.scraper.clearResidue();
     this.vacuum.clearResidue();
@@ -1270,11 +1675,21 @@ class ScalpApp {
 
     const preset = CLIENT_PRESETS[this.state.presetId];
     this.scalp.reset(preset, this.state.settings);
-    const total = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    this.face.reset(preset, this.state.settings);
+    const scalpTotal = this.flakes.generate(preset, this.state.amountId, this.state.settings);
+    const faceTotal = this.plugs.generate(preset, this.state.amountId, this.state.settings);
+
     this.state.stats = {
-      totalInitial: total,
+      totalInitial: scalpTotal + faceTotal,
+      faceInitial: faceTotal,
+      scalpInitial: scalpTotal,
       removedTotal: 0,
+      faceRemoved: 0,
+      scalpRemoved: 0,
+      pimplesPopped: 0,
       longestMm: 0,
+      extractor: 0,
+      tissue: 0,
       comb: 0,
       scraper: 0,
       strip: 0,
@@ -1285,11 +1700,13 @@ class ScalpApp {
       startTimeMs: Date.now(),
       endTimeMs: 0,
     };
-    this.state.snapshots.before = this._captureCanonicalSnapshot();
-    this.state.snapshots.after = null;
+    this.state.snapshots.beforeFace = this._captureCanonicalSnapshot('face');
+    this.state.snapshots.beforeScalp = this._captureCanonicalSnapshot('scalp');
+    this.state.snapshots.afterFace = null;
+    this.state.snapshots.afterScalp = null;
     this.state.snapshots.trophy = null;
     this.state.snapshots.trophyLabel = '';
-    this._updateCounters(total);
+    this._updateCounters();
   }
 
   renderSettingsBody() {
@@ -1344,7 +1761,10 @@ class ScalpApp {
       addSlider('vacuumPower', 'vacuumPower', 0.3, 1.4, 0.05);
       addSlider('touchOffset', 'touchOffsetPx', 0, 90, 2, (v) => `${Math.round(v)} px`);
     } else if (tab === 'visuals') {
-      addSlider('oilSheen', 'oilSheen', 0, 1, 0.05, undefined, () => this.scalp.applyVisualSettings(s));
+      addSlider('oilSheen', 'oilSheen', 0, 1, 0.05, undefined, () => {
+        this.scalp.applyVisualSettings(s);
+        this.face.applyVisualSettings(s);
+      });
       addSlider('redness', 'redness', 0, 1, 0.05);
       addSlider('flakeColor', 'flakeColor', 0, 1, 0.05);
     } else if (tab === 'scalp') {
@@ -1447,6 +1867,7 @@ class ScalpApp {
 
     this._syncOrbitUI();
     this._syncSoundButton();
+    this._syncZoneUI();
     if (this.state.phase === 'extract') {
       document.getElementById('active-tool-name').textContent = t(lang, `tools.${this.state.activeTool}.name`);
       this._renderToolDrawer();
@@ -1456,9 +1877,12 @@ class ScalpApp {
     }
   }
 
-  _updateCounters(remaining) {
-    document.getElementById('cnt-left').textContent = String(remaining);
-    document.getElementById('cnt-out').textContent = String(this.state.stats.removedTotal);
+  _updateCounters() {
+    const isFace = this.state.activeZone === 'face';
+    const rem = isFace ? this.plugs.getRemainingCount() : this.flakes.getRemainingCount();
+    const out = isFace ? this.state.stats.faceRemoved : this.state.stats.scalpRemoved;
+    document.getElementById('cnt-left').textContent = String(rem);
+    document.getElementById('cnt-out').textContent = String(out);
   }
 
   _loop(now) {
@@ -1476,10 +1900,26 @@ class ScalpApp {
       return;
     }
 
+    if (this._camAnim) {
+      const a = this._camAnim;
+      a.elapsed += dt;
+      const u = Math.min(1, a.elapsed / a.duration);
+      const ease = u * u * (3 - 2 * u);
+      this.camYaw = THREE.MathUtils.lerp(a.fromYaw, a.toYaw, ease);
+      this.camPitch = THREE.MathUtils.lerp(a.fromPitch, a.toPitch, ease);
+      this.camDist = THREE.MathUtils.lerp(a.fromDist, a.toDist, ease);
+      this.camTarget.lerpVectors(a.fromTarget, a.toTarget, ease);
+      this._updateCamera();
+      if (u >= 1) this._camAnim = null;
+    }
+
     if (this.state.phase === 'start') {
       this.contactRing.visible = false;
-      this.camYaw = 0.08 + Math.sin(now * 0.0003) * 0.16;
-      this._updateCamera();
+      if (!this._camAnim) {
+        const baseYaw = this.state.startZone === 'face' ? 0.14 : 0.08;
+        this.camYaw = baseYaw + Math.sin(now * 0.0003) * 0.18;
+        this._updateCamera();
+      }
     } else if (this.state.phase === 'steam') {
       this.contactRing.visible = false;
       if (!this.towel.removing) {
@@ -1492,14 +1932,20 @@ class ScalpApp {
       this.towel.update(dt);
     } else if (this.state.phase === 'extract' && !this.inspect.active) {
       this.flakes.updateLoose(dt);
+      this.plugs.update(dt);
       this.hair.update(dt);
       this.vacuum.update(dt);
       this.strip.update(dt);
       this.scalp.flush(now);
+      this.face.flush(now);
 
       const tId = this.state.activeTool;
       const activePress = this.gestureMode === 'tool';
-      if (tId === 'comb') {
+      if (tId === 'extractor') {
+        this.extractor.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.extractorDepth);
+      } else if (tId === 'tissue') {
+        this.tissue.setAt(this.lastHit, this.lastHitNormal, activePress);
+      } else if (tId === 'comb') {
         this.comb.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.combDepth);
       } else if (tId === 'scraper') {
         this.scraper.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.scraperVibe, dt);
@@ -1509,7 +1955,7 @@ class ScalpApp {
         this.vacuum.setAt(this.lastHit, this.lastHitNormal, activePress);
         if (activePress && now - this._lastVacTickAt > 90) {
           this._lastVacTickAt = now;
-          this._runVacuumAt(this.lastHit);
+          this._runVacuumAt(this.lastHit, this.lastHitZone);
         }
       } else if (tId === 'brush') {
         this.brush.setAt(this.lastHit, this.lastHitNormal, activePress);
@@ -1524,14 +1970,23 @@ class ScalpApp {
       }
 
       if (now - this._lastHudCounterAt > 120) {
-        this._updateCounters(this.flakes.getRemainingCount());
+        this._updateCounters();
         this._lastHudCounterAt = now;
       }
     } else if (this.state.phase === 'care' && !this.inspect.active) {
+      this.plugs.update(dt);
       this.hair.update(dt);
       this.care.update(dt);
       this.scalp.flush(now);
-      this.care.setAt(this.state.careStep, this.lastHit, this.lastHitNormal, this.gestureMode === 'tool');
+      this.face.flush(now);
+      this.care.setAt(
+        this.state.careStep,
+        this.lastHit,
+        this.lastHitNormal,
+        this.gestureMode === 'tool',
+        this.state.activeZone,
+        this.state.hydration
+      );
       this.contactRing.visible = !this.state.orbitMode;
       if (this.contactRing.visible) {
         this.contactRing.position.copy(this.lastHit).addScaledVector(this.lastHitNormal, 0.028);

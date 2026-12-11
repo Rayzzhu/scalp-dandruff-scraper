@@ -339,6 +339,7 @@ html[lang="en"] .editorial-title {
   background: var(--ki-glass);
   border: 1px solid var(--line);
   font-size: 12px;
+  white-space: nowrap;
   backdrop-filter: blur(8px);
 }
 
@@ -346,10 +347,24 @@ html[lang="en"] .editorial-title {
   opacity: 0.4;
 }
 
-.left-actions {
+.left-actions,
+.zone-switch-row {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.zone-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cha);
+  white-space: nowrap;
+}
+
+.zone-chip {
+  padding: 5px 12px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .toast-pill {
@@ -461,7 +476,9 @@ html[lang="en"] .editorial-title {
   position: fixed;
   top: max(62px, calc(env(safe-area-inset-top) + 52px));
   right: max(14px, env(safe-area-inset-right));
-  width: min(310px, 88vw);
+  width: min(320px, 88vw);
+  max-height: 70vh;
+  overflow-y: auto;
   border-radius: 14px;
   padding: 14px;
   z-index: 18;
@@ -829,6 +846,17 @@ input[type="range"] {
 .summary-client {
   font-size: 11px;
   color: var(--sumi-soft);
+}
+
+.sum-zone-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sum-zone-switch .choice-chip {
+  padding: 6px 10px;
+  font-size: 11px;
 }
 
 .ba-grid {

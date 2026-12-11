@@ -158,17 +158,6 @@ export class ScalpSystem {
     this.mesh.name = 'scalp-mesh';
     this.group.add(this.mesh);
 
-    // Underside head form
-    const baseGeo = new THREE.SphereGeometry(7.2, 48, 32);
-    baseGeo.scale(0.95, 0.72, 1.05);
-    const baseMat = new THREE.MeshStandardMaterial({
-      color: 0xc4a994,
-      roughness: 0.85,
-    });
-    const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-    baseMesh.position.set(0, -3.25, 0);
-    this.group.add(baseMesh);
-
     this._preset = null;
     this._settings = null;
     this._dirtyDiff = false;

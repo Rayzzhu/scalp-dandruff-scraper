@@ -1,7 +1,7 @@
 {
-  "name": "头皮屑刮除",
-  "short_name": "头皮屑刮除",
-  "description": "头皮微距清理模拟 · 3D 护理解压小游戏",
+  "name": "微距清肤护发",
+  "short_name": "清肤护发",
+  "description": "黑头清痘 × 旋转头皮刮屑 · 3D 护理解压小游戏",
   "start_url": "./",
   "display": "standalone",
   "orientation": "portrait",

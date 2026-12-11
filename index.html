@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>头皮屑刮除 | Scalp Dandruff Scraper</title>
-  <meta name="description" content="头皮微距清理模拟 · 3D 护理解压小游戏" />
+  <title>微距清肤护发 | Face &amp; Scalp Spa Simulator</title>
+  <meta name="description" content="黑头清痘 × 旋转头皮刮屑 · 3D 护理解压小游戏" />
   <meta name="theme-color" content="#D6D0C6" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="头皮屑刮除" />
-  <meta property="og:title" content="头皮屑刮除 · 3D 微距解压模拟" />
-  <meta property="og:description" content="热敷软化、6种去屑工具、3D特写与头皮精华护理，手机直接打开畅玩。" />
+  <meta name="apple-mobile-web-app-title" content="微距清肤护发" />
+  <meta property="og:title" content="微距清肤护发 · 3D 黑头清痘 + 头皮去屑模拟" />
+  <meta property="og:description" content="脸部去黑头/清痘 + 旋转头部刮除头皮屑，8种专业工具与护肤按摩一体式体验。" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -37,37 +37,45 @@
 
     <div class="start-body">
       <div class="title-col">
-        <h1 id="main-title" class="editorial-title" data-i18n="title">头皮屑刮除</h1>
-        <p class="subtitle" data-i18n="subtitle">头皮微距清理模拟</p>
+        <h1 id="main-title" class="editorial-title" data-i18n="title">微距清肤护发</h1>
+        <p class="subtitle" data-i18n="subtitle">黑头清痘 × 旋转头皮去屑</p>
       </div>
 
       <div class="start-panel card-paper">
         <div class="steps-row" id="start-steps">
           <div class="step-chip"><span class="step-num">01</span><span data-i18n="step1">热敷软化</span></div>
-          <div class="step-chip"><span class="step-num">02</span><span data-i18n="step2">多工具刮除</span></div>
-          <div class="step-chip"><span class="step-num">03</span><span data-i18n="step3">查看与收藏</span></div>
-          <div class="step-chip"><span class="step-num">04</span><span data-i18n="step4">精华舒缓护理</span></div>
+          <div class="step-chip"><span class="step-num">02</span><span data-i18n="step2">黑头痘痘 &amp; 刮屑</span></div>
+          <div class="step-chip"><span class="step-num">03</span><span data-i18n="step3">旋转头部切换</span></div>
+          <div class="step-chip"><span class="step-num">04</span><span data-i18n="step4">精华面膜护理</span></div>
         </div>
 
-        <p class="hint-text" data-i18n="controlHint">单指/左键操作工具 · 双指/滚轮缩放 · 转动头部切换视角</p>
+        <p class="hint-text" data-i18n="controlHint">单指/左键操作工具 · 双指/滚轮缩放 · 点顶部切换或转动头部翻转到头顶/脸部</p>
 
         <div class="selector-block">
-          <div class="selector-label" data-i18n="clientLabel">客人头皮</div>
-          <div class="chip-grid" id="preset-grid">
-            <button class="choice-chip active" data-preset="coder" data-i18n="presetCoder">熬夜程序员</button>
-            <button class="choice-chip" data-preset="dry" data-i18n="presetDry">干燥换季肌</button>
-            <button class="choice-chip" data-preset="oily3d" data-i18n="presetOily">三天没洗头</button>
-            <button class="choice-chip" data-preset="extreme" data-i18n="presetExtreme">极度重度头屑</button>
+          <div class="selector-label" data-i18n="startZoneLabel">开局视角</div>
+          <div class="chip-grid" id="zone-grid">
+            <button class="choice-chip active" data-zone="face" data-i18n="zoneFace">脸部 · 黑头痘痘</button>
+            <button class="choice-chip" data-zone="scalp" data-i18n="zoneScalp">头顶 · 刮头屑</button>
           </div>
         </div>
 
         <div class="selector-block">
-          <div class="selector-label" data-i18n="amountLabel">头屑密度</div>
+          <div class="selector-label" data-i18n="clientLabel">客人肤质</div>
+          <div class="chip-grid" id="preset-grid">
+            <button class="choice-chip active" data-preset="coder" data-i18n="presetCoder">熬夜程序员</button>
+            <button class="choice-chip" data-preset="dry" data-i18n="presetDry">干燥换季肌</button>
+            <button class="choice-chip" data-preset="oily3d" data-i18n="presetOily">大油田草莓鼻</button>
+            <button class="choice-chip" data-preset="extreme" data-i18n="presetExtreme">爆痘重度混合</button>
+          </div>
+        </div>
+
+        <div class="selector-block">
+          <div class="selector-label" data-i18n="amountLabel">清理密度</div>
           <div class="chip-grid" id="amount-grid">
             <button class="choice-chip" data-amount="few" data-i18n="amtFew">少量</button>
             <button class="choice-chip active" data-amount="regular" data-i18n="amtRegular">标准</button>
             <button class="choice-chip" data-amount="many" data-i18n="amtMany">偏多</button>
-            <button class="choice-chip" data-amount="dense" data-i18n="amtDense">重度 (1200+)</button>
+            <button class="choice-chip" data-amount="dense" data-i18n="amtDense">重度 (1500+)</button>
           </div>
         </div>
 
@@ -82,13 +90,19 @@
   <div id="hud" class="hud hidden">
     <div class="hud-top">
       <div class="hud-top-left">
-        <div class="hud-brand" data-i18n="title">头皮屑刮除</div>
+        <div class="hud-brand" data-i18n="title">微距清肤护发</div>
         <div class="counters">
+          <span id="cnt-zone-tag" class="zone-tag">脸部</span>
+          <span class="counter-sep">·</span>
           <span class="counter-item"><span data-i18n="left">剩余</span> <strong id="cnt-left">0</strong></span>
           <span class="counter-sep">/</span>
           <span class="counter-item"><span data-i18n="out">已除</span> <strong id="cnt-out">0</strong></span>
         </div>
         <div id="longest-toast" class="toast-pill hidden"></div>
+        <div class="zone-switch-row" id="zone-switch-row">
+          <button id="btn-view-face" class="pill-btn zone-chip active" data-i18n="zoneFaceShort">脸部</button>
+          <button id="btn-view-scalp" class="pill-btn zone-chip" data-i18n="zoneScalpShort">头顶</button>
+        </div>
         <div class="left-actions">
           <button id="btn-orbit" class="pill-btn" data-i18n="turnHead">转动头部</button>
           <button id="btn-reset-cam" class="pill-btn subtle hidden" data-i18n="resetCam">回正</button>
@@ -99,7 +113,7 @@
         <div id="phase-badge" class="phase-pill hidden"></div>
         <div id="tool-controls" class="tool-controls hidden">
           <button id="btn-swap" class="pill-btn active-tool-btn">
-            <span data-i18n="switchTools">切换工具</span> · <span id="active-tool-name">密齿刮屑梳</span>
+            <span data-i18n="switchTools">切换工具</span> · <span id="active-tool-name">粉刺针压圈</span>
           </button>
           <div id="sub-controls" class="sub-controls"></div>
         </div>
@@ -109,23 +123,23 @@
     <!-- Phase 1 Steam Bar -->
     <div id="steam-panel" class="steam-panel card-paper hidden">
       <div class="steam-header">
-        <span data-i18n="steamingTitle">热毛巾敷压软化中</span>
+        <span data-i18n="steamingTitle">热毛巾全脸与头皮敷压中</span>
         <span id="steam-pct">0%</span>
       </div>
       <div class="sbar"><div id="sfill" class="sfill"></div></div>
-      <p class="steam-desc" data-i18n="steamingDesc">温热蒸汽正在软化顽固油脂与厚块头屑，便于整片剥离。</p>
+      <p class="steam-desc" data-i18n="steamingDesc">温热蒸汽正在扩张鼻头毛孔、软化黑头白头与顽固头屑。</p>
       <button id="btn-remove-towel" class="primary-btn small" data-i18n="removeTowel">揭开毛巾</button>
     </div>
 
     <!-- Phase 3 Care Bar -->
     <div id="care-panel" class="care-panel card-paper hidden">
       <div class="care-row">
-        <span id="care-step-label" data-i18n="careStep1">步骤 1/2 · 涂抹头皮精华</span>
+        <span id="care-step-label" data-i18n="careStep1">步骤 1/2 · 涂抹收敛爽肤/精华液</span>
         <strong id="care-pct">0%</strong>
       </div>
       <div class="sbar"><div id="care-fill" class="sfill"></div></div>
       <div class="care-actions">
-        <button id="btn-care-next" class="pill-btn" data-i18n="toMassager">换硅胶按摩梳</button>
+        <button id="btn-care-next" class="pill-btn" data-i18n="toMassager">敷面膜 / 按摩梳</button>
         <button id="btn-care-done" class="primary-btn small hidden" data-i18n="finishCare">完成护理</button>
       </div>
     </div>
@@ -174,13 +188,13 @@
       <div class="tabs" id="settings-tabs">
         <button class="tab-btn active" data-tab="tools" data-i18n="tabs.tools">工具</button>
         <button class="tab-btn" data-tab="visuals" data-i18n="tabs.visuals">画面</button>
-        <button class="tab-btn" data-tab="scalp" data-i18n="tabs.scalp">头皮与头屑</button>
+        <button class="tab-btn" data-tab="scalp" data-i18n="tabs.scalp">肤质与密度</button>
         <button class="tab-btn" data-tab="sound" data-i18n="tabs.sound">声音</button>
         <button class="tab-btn" data-tab="display" data-i18n="tabs.display">显示</button>
       </div>
       <div id="settings-body" class="modal-body"></div>
       <div class="modal-foot">
-        <button id="btn-refill" class="pill-btn" data-i18n="refill">重填头屑</button>
+        <button id="btn-refill" class="pill-btn" data-i18n="refill">重填黑头与头屑</button>
         <button id="btn-reset-settings" class="pill-btn subtle" data-i18n="resetDefaults">恢复默认</button>
       </div>
     </div>
@@ -193,7 +207,7 @@
         <h2 data-i18n="album">相册</h2>
         <button id="btn-close-album" class="icon-close" aria-label="Close">✕</button>
       </div>
-      <p class="album-note" data-i18n="albumNote">每次查看用过的工具、黑布拍落碎屑或揭下的粘贴条时，都会自动保存 1 张照片（本机最多保留最新 12 张）。</p>
+      <p class="album-note" data-i18n="albumNote">每次查看用过的工具、黑布拍落/擦拭、或揭下的鼻贴/发缝贴时，都会自动保存 1 张照片（本机最多保留最新 12 张）。</p>
       <div id="album-grid" class="album-grid"></div>
       <div id="album-zoom" class="album-zoom hidden">
         <img id="album-zoom-img" alt="Album Snapshot" />
@@ -212,8 +226,13 @@
   <section id="summary-screen" class="screen summary-screen">
     <div class="summary-card card-paper">
       <div class="summary-header">
-        <span class="summary-title" data-i18n="title">头皮屑刮除</span>
-        <span id="sum-client" class="summary-client">熬夜程序员的头皮</span>
+        <span class="summary-title" data-i18n="title">微距清肤护发</span>
+        <span id="sum-client" class="summary-client">熬夜程序员的头皮与面部</span>
+      </div>
+
+      <div class="sum-zone-switch" id="sum-zone-switch">
+        <button id="btn-sum-face" class="choice-chip active" data-sum-zone="face" data-i18n="summaryViewFace">脸部对比</button>
+        <button id="btn-sum-scalp" class="choice-chip" data-sum-zone="scalp" data-i18n="summaryViewScalp">头皮对比</button>
       </div>
 
       <div class="ba-grid">
@@ -233,7 +252,7 @@
           <div id="sum-trophy-label" class="trophy-caption" data-i18n="trophyLabel">战利品特写</div>
         </div>
         <div class="stats-box">
-          <div class="hero-stat-label" data-i18n="flakesRemoved">已清除头屑</div>
+          <div class="hero-stat-label" data-i18n="allRemoved">总计清除（脸部+头皮）</div>
           <div id="sum-total-out" class="hero-stat-num">0</div>
           <dl id="sum-stats-list" class="stats-list"></dl>
         </div>
