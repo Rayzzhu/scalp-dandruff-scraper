@@ -54,7 +54,6 @@ async function collectFiles() {
     'icon-192.png',
     'icon-512.png',
     'apple-touch-icon.png',
-    'vendor/three.module.min.js',
   ];
 
   async function walk(dirRel) {
@@ -68,6 +67,7 @@ async function collectFiles() {
     }
   }
 
+  await walk('vendor');
   await walk('js');
   await walk('scripts');
   return files;

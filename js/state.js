@@ -73,10 +73,10 @@ export const AMOUNT_COUNTS = {
 };
 
 export const FACE_AMOUNT_COUNTS = {
-  few: 130,
-  regular: 220,
-  many: 310,
-  dense: 420,
+  few: 180,
+  regular: 320,
+  many: 420,
+  dense: 540,
 };
 
 export const DEFAULT_SETTINGS = {

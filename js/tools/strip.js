@@ -1,11 +1,11 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { partCenterX, getScalpHeight } from '../scalp.js';
-import { getFaceZ, getFaceNormal } from '../face.js';
 
 export class StripTool {
-  constructor(flakeSystem, plugSystem = null) {
+  constructor(flakeSystem, plugSystem = null, faceSystem = null) {
     this.flakes = flakeSystem;
     this.plugs = plugSystem;
+    this.face = faceSystem;
     this.group = new THREE.Group();
     this.group.visible = false;
 
@@ -28,15 +28,15 @@ export class StripTool {
     this.geo = new THREE.PlaneGeometry(this.halfW * 2, this.halfLen * 2, this.cols, this.rows);
     this.geo.rotateX(-Math.PI / 2);
 
-    // Nose strip dims (XY plane)
-    this.noseCols = 28;
+    // Nose strip dims centered over LeePerrySmith nose (XY plane)
+    this.noseCols = 30;
     this.noseRows = 22;
-    this.noseCenterY = -3.08;
-    this.noseHalfW = 2.15;
-    this.noseHalfH = 1.08;
+    this.noseCenterX = -0.06;
+    this.noseCenterY = -8.05;
+    this.noseHalfW = 1.95;
+    this.noseHalfH = 1.12;
     this.noseGeo = new THREE.PlaneGeometry(this.noseHalfW * 2, this.noseHalfH * 2, this.noseCols, this.noseRows);
 
-    // Charcoal-slate pore strip so white/yellow flakes & blackheads pop dramatically!
     this.mat = new THREE.MeshPhysicalMaterial({
       color: 0x3a3531,
       roughness: 0.32,
@@ -55,7 +55,6 @@ export class StripTool {
     this.noseMesh.visible = false;
     this.group.add(this.noseMesh);
 
-    // Peel pull-tab handle + subtle chevron cue
     this.tabMat = new THREE.MeshStandardMaterial({
       color: 0xb08b63,
       emissive: 0x8a6a52,
@@ -77,7 +76,8 @@ export class StripTool {
     this.group.add(this.attachedGroup);
     this.capturedItems = [];
     this._flakeGeo = new THREE.IcosahedronGeometry(0.028, 1);
-    this._plugGeo = new THREE.CylinderGeometry(0.015, 0.032, 0.17, 7);
+    this._plugGeo = new THREE.CylinderGeometry(0.015, 0.030, 0.16, 7);
+    this._tmpPt = new THREE.Vector3();
     this._onComplete = null;
   }
 
@@ -99,15 +99,15 @@ export class StripTool {
     if (zone === 'face') {
       this.mesh.visible = false;
       this.noseMesh.visible = true;
-      this.noseHalfW = sizeMode === 'large' ? 2.55 : 2.1;
-      this.noseHalfH = sizeMode === 'large' ? 1.28 : 1.04;
+      this.noseHalfW = sizeMode === 'large' ? 2.40 : 1.95;
+      this.noseHalfH = sizeMode === 'large' ? 1.38 : 1.12;
       this.lastCapturedY = this.noseCenterY - this.noseHalfH - 0.1;
       this.tabGroup.rotation.set(Math.PI * 0.42, 0, 0);
       this.arrowMesh.rotation.set(-Math.PI / 2, 0, 0);
     } else {
       this.mesh.visible = true;
       this.noseMesh.visible = false;
-      this.halfLen = sizeMode === 'large' ? 4.2 : 3.1;
+      this.halfLen = sizeMode === 'large' ? 3.8 : 2.9;
       this.halfW = 1.38;
       this.lastCapturedZ = this.centerZ + this.halfLen + 0.1;
       this.tabGroup.rotation.set(0, 0, 0);
@@ -126,7 +126,7 @@ export class StripTool {
 
   isNearPullTab(worldPos) {
     if (!this.group.visible || !worldPos) return false;
-    return worldPos.distanceTo(this.tabGroup.position) <= 2.35;
+    return worldPos.distanceTo(this.tabGroup.position) <= 2.45;
   }
 
   clearCaptured() {
@@ -170,8 +170,8 @@ export class StripTool {
       );
       if (peelY > this.lastCapturedY && this.plugs) {
         const picked = this.plugs.captureNoseStripArea(
-          -this.noseHalfW,
-          this.noseHalfW,
+          this.noseCenterX - this.noseHalfW,
+          this.noseCenterX + this.noseHalfW,
           this.lastCapturedY,
           peelY,
           softness
@@ -230,7 +230,7 @@ export class StripTool {
         const ls = it.lenScale || 0.95;
         m.scale.set(ls, ls, ls);
         m.rotation.x = Math.PI / 2;
-        m.userData = { localX: it.localX, localY: it.localY - this.noseCenterY };
+        m.userData = { localX: it.localX - this.noseCenterX, localY: it.localY - this.noseCenterY };
         this.attachedGroup.add(m);
       } else {
         const m = new THREE.Mesh(
@@ -273,13 +273,14 @@ export class StripTool {
   }
 
   _evalNoseShape(localX, localY) {
-    // Classic contoured butterfly nose pore strip silhouette:
-    // Upper notch narrows across nasal bridge; wings flare cleanly across nostrils
     const normY = THREE.MathUtils.clamp(localY / this.noseHalfH, -1, 1);
-    const wingW = normY < 0.15 ? 1.0 - 0.12 * Math.pow((normY + 0.35) / 0.9, 2) : THREE.MathUtils.lerp(0.92, 0.48, (normY - 0.15) / 0.85);
+    const wingW =
+      normY < 0.15
+        ? 1.0 - 0.12 * Math.pow((normY + 0.35) / 0.9, 2)
+        : THREE.MathUtils.lerp(0.92, 0.46, (normY - 0.15) / 0.85);
     const shapedX = localX * wingW;
-    // Slight soft bridge notch at top center
-    const bridgeNotch = normY > 0.4 ? -0.18 * Math.exp(-shapedX * shapedX * 1.8) * ((normY - 0.4) / 0.6) : 0;
+    const bridgeNotch =
+      normY > 0.4 ? -0.16 * Math.exp(-shapedX * shapedX * 1.8) * ((normY - 0.4) / 0.6) : 0;
     const shapedY = localY + bridgeNotch;
     return { shapedX, shapedY };
   }
@@ -289,23 +290,28 @@ export class StripTool {
       ? { shapedX: localX, shapedY: localY }
       : this._evalNoseShape(localX, localY);
 
+    const worldX = this.noseCenterX + shapedX;
     const peelLocalY = THREE.MathUtils.lerp(-this.noseHalfH, this.noseHalfH, this.peelProgress);
     if (localY >= peelLocalY) {
       const worldY = this.noseCenterY + shapedY;
-      const n = getFaceNormal(shapedX, worldY);
-      return new THREE.Vector3(shapedX, worldY, getFaceZ(shapedX, worldY)).addScaledVector(n, 0.072);
+      if (this.face && this.face.ready) {
+        return this.face.projectToFace(worldX, worldY, 0.065, new THREE.Vector3());
+      }
+      return new THREE.Vector3(worldX, worldY, 8.2);
     }
 
     const distPeeled = peelLocalY - localY;
     const anchorY = this.noseCenterY + peelLocalY;
-    const anchorZ = getFaceZ(shapedX, anchorY) + 0.04;
+    const anchorZ = (this.face && this.face.ready
+      ? this.face.projectToFace(worldX, anchorY, 0.065, this._tmpPt).z
+      : 8.2);
     const curlAngle = Math.min(Math.PI * 0.88, distPeeled * 0.82);
     const liftZ = Math.sin(curlAngle) * distPeeled * 0.82 + distPeeled * 0.45;
     const upY =
       anchorY +
       (1 - Math.cos(curlAngle)) * distPeeled * 0.72 -
       Math.cos(curlAngle) * distPeeled * 0.25;
-    return new THREE.Vector3(shapedX, upY, anchorZ + liftZ);
+    return new THREE.Vector3(worldX, upY, anchorZ + liftZ);
   }
 
   _updateDeformedGeometry() {
@@ -313,7 +319,6 @@ export class StripTool {
       const pos = this.noseGeo.attributes.position;
       let idx = 0;
       for (let r = 0; r <= this.noseRows; r++) {
-        // PlaneGeometry rows go top (+Y) to bottom (-Y)
         const v = r / this.noseRows;
         const localY = this.noseHalfH - v * (this.noseHalfH * 2);
         for (let c = 0; c <= this.noseCols; c++) {
@@ -372,15 +377,13 @@ export class StripTool {
     const g = new THREE.Group();
 
     if (this.zone === 'face') {
-      // Sculpted charcoal butterfly nose pore strip covered in upright yellow-brown extracted blackheads!
       const stripGeo = new THREE.PlaneGeometry(this.noseHalfW * 2, this.noseHalfH * 2, 24, 18);
       stripGeo.rotateX(-Math.PI / 2);
       const pos = stripGeo.attributes.position;
       for (let i = 0; i < pos.count; i++) {
         const lx = pos.getX(i);
-        const ly = -pos.getZ(i); // Plane XZ after rotateX(-PI/2)
+        const ly = -pos.getZ(i);
         const { shapedX, shapedY } = this._evalNoseShape(lx, ly);
-        // Arch gently like the bridge of a peeled nose strip
         const arch = 0.52 * Math.cos((shapedX / this.noseHalfW) * 1.25);
         pos.setX(i, shapedX);
         pos.setY(i, arch);
@@ -397,7 +400,7 @@ export class StripTool {
         const pMat = new THREE.MeshStandardMaterial({ color: it.colorHex || 0xf3e2a6, roughness: 0.42 });
         mats.push(pMat);
         const m = new THREE.Mesh(this._plugGeo, pMat);
-        const lx = it.localX;
+        const lx = it.localX - this.noseCenterX;
         const arch = 0.52 * Math.cos((lx / this.noseHalfW) * 1.25);
         const ls = it.lenScale || 0.95;
         m.position.set(lx, arch + 0.08 * ls, -(it.localY - this.noseCenterY));
@@ -413,7 +416,6 @@ export class StripTool {
       return g;
     }
 
-    // Scalp charcoal pore strip trophy
     const stripGeo = new THREE.PlaneGeometry(this.halfW * 2, this.halfLen * 2, 16, 28);
     stripGeo.rotateX(-Math.PI / 2);
     const pos = stripGeo.attributes.position;

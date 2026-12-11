@@ -15,6 +15,9 @@ const MIME_MAP = {
   '.webmanifest': 'application/manifest+json',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.glb': 'model/gltf-binary',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
 async function collectFiles() {
@@ -26,7 +29,6 @@ async function collectFiles() {
     'icon-192.png',
     'icon-512.png',
     'apple-touch-icon.png',
-    'vendor/three.module.min.js',
   ];
 
   async function walk(dirRel) {
@@ -39,6 +41,7 @@ async function collectFiles() {
     }
   }
 
+  await walk('vendor');
   await walk('js');
   return files;
 }

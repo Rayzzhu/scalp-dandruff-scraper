@@ -77,22 +77,22 @@ export class HairSystem {
     while (idx < mainCount) {
       const clumpSize = Math.min(mainCount - idx, 5 + Math.floor(Math.random() * 4));
       const side = (idx % 2 === 0) ? 1 : -1;
-      const clumpZ = (Math.random() - 0.5) * 13.4;
+      const clumpZ = (Math.random() - 0.5) * 10.6;
       const hw = partHalfWidth(clumpZ);
-      const borderJitter = (Math.random() - 0.38) * 0.28;
-      const clumpDist = hw * 0.85 + borderJitter + Math.pow(Math.random(), 1.65) * 4.55;
-      const clumpYawBias = (Math.random() - 0.5) * 0.24 - (clumpZ < -2.4 ? side * 0.32 : side * 0.06);
+      const borderJitter = (Math.random() - 0.38) * 0.24;
+      const clumpDist = hw * 0.85 + borderJitter + Math.pow(Math.random(), 1.65) * 3.55;
+      const clumpYawBias = (Math.random() - 0.5) * 0.24 - (clumpZ < -2.2 ? side * 0.32 : side * 0.06);
       const clumpTint = 0.78 + Math.random() * 0.38;
 
       for (let k = 0; k < clumpSize; k++) {
-        const z = clumpZ + (Math.random() - 0.5) * 0.24;
-        const distFromPart = Math.max(0.75, clumpDist + (Math.random() - 0.5) * 0.2);
+        const z = clumpZ + (Math.random() - 0.5) * 0.22;
+        const distFromPart = Math.max(0.72, clumpDist + (Math.random() - 0.5) * 0.18);
         const x = partCenterX(z) + side * distFromPart;
         const y = getScalpHeight(x, z);
         const normal = getScalpNormal(x, z);
 
         const baseYaw = (side > 0 ? 0 : Math.PI) + clumpYawBias + (Math.random() - 0.5) * 0.10;
-        const scaleLen = 0.85 + Math.random() * 0.55;
+        const scaleLen = 0.72 + Math.random() * 0.44;
         const scaleThick = 0.92 + Math.random() * 0.42;
 
         this.strands.push({
@@ -119,7 +119,7 @@ export class HairSystem {
     // Fine baby/root hairs along the ragged parting edge
     for (let b = 0; b < babyCount; b++) {
       const side = b % 2 === 0 ? 1 : -1;
-      const z = (Math.random() - 0.5) * 12.2;
+      const z = (Math.random() - 0.5) * 10.4;
       const hw = partHalfWidth(z);
       const distFromPart = hw * (0.60 + Math.random() * 0.40);
       const x = partCenterX(z) + side * distFromPart;

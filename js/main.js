@@ -2,7 +2,7 @@ import * as THREE from '../vendor/three.module.min.js';
 import { t } from './i18n.js';
 import { CLIENT_PRESETS, DEFAULT_SETTINGS, createInitialState } from './state.js';
 import { ScalpSystem, getScalpHeight, getScalpNormal } from './scalp.js';
-import { FaceSystem, getFaceZ, getFaceNormal } from './face.js';
+import { FaceSystem } from './face.js';
 import { HairSystem } from './hair.js';
 import { FlakeSystem } from './flakes.js';
 import { PlugSystem } from './plugs.js';
@@ -22,8 +22,8 @@ import { AlbumStore } from './album.js';
 import { populateSummary, refreshSummaryZoneImages, downloadSummaryImage } from './summary.js';
 
 const TOOL_ORDER = ['extractor', 'tissue', 'comb', 'scraper', 'tweezers', 'vacuum', 'strip', 'brush'];
-const SCALP_TARGET = new THREE.Vector3(0, 1.35, 0.1);
-const FACE_TARGET = new THREE.Vector3(0, -2.95, 5.25);
+const SCALP_TARGET = new THREE.Vector3(0, 1.15, 0.0);
+const FACE_TARGET = new THREE.Vector3(-0.05, -8.3, 6.4);
 
 function buildStudioEnvironment(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -97,27 +97,27 @@ class ScalpApp {
     this._camAnim = null;
     this._updateCameraProjection();
 
-    // Studio 3-point raking lighting illuminating both crown AND front face cleanly
-    const hemi = new THREE.HemisphereLight(0xfff9f0, 0xb8a898, 0.82);
+    // Sculptural raking studio lighting (hanakakusen warmth + crisp macro relief)
+    const hemi = new THREE.HemisphereLight(0xfff4e6, 0x6b5040, 0.38);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff4e8, 1.75);
-    key.position.set(5.8, 6.2, 8.8);
+    const key = new THREE.DirectionalLight(0xfff0dd, 2.35);
+    key.position.set(-5.8, 6.6, 7.2);
     key.castShadow = true;
     const shadowRes = isMobileViewport ? 1024 : 2048;
     key.shadow.mapSize.set(shadowRes, shadowRes);
     key.shadow.bias = -0.0004;
     key.shadow.camera.near = 1;
-    key.shadow.camera.far = 30;
-    key.shadow.camera.left = -8;
-    key.shadow.camera.right = 8;
-    key.shadow.camera.top = 8;
-    key.shadow.camera.bottom = -8;
+    key.shadow.camera.far = 34;
+    key.shadow.camera.left = -9;
+    key.shadow.camera.right = 9;
+    key.shadow.camera.top = 9;
+    key.shadow.camera.bottom = -14;
     this.keyLight = key;
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0xeef5ff, 0.82);
-    rim.position.set(-5.8, 3.8, -5.2);
+    const rim = new THREE.DirectionalLight(0xedf4ff, 0.65);
+    rim.position.set(6.4, 3.2, -4.8);
     this.scene.add(rim);
 
     // Core 3D world container (hidden during 3D trophy inspection)
@@ -154,14 +154,14 @@ class ScalpApp {
     this.worldGroup.add(this.contactRing);
 
     // All 8 tools + steam towel + care tools
-    this.towel = new TowelTool();
+    this.towel = new TowelTool(this.face);
     this.extractor = new ExtractorTool();
     this.tissue = new TissueTool();
     this.comb = new CombTool();
     this.scraper = new ScraperTool();
     this.tweezers = new TweezersTool();
     this.vacuum = new VacuumTool();
-    this.strip = new StripTool(this.flakes, this.plugs);
+    this.strip = new StripTool(this.flakes, this.plugs, this.face);
     this.brush = new BrushTool();
     this.care = new CareTools();
     this.worldGroup.add(
@@ -185,8 +185,8 @@ class ScalpApp {
     this.pointers = new Map();
     this.gestureMode = 'idle'; // idle | tool | orbit | pinch | inspect
     this.activePointerId = null;
-    this.lastHit = new THREE.Vector3(0, -3.4, getFaceZ(0, -3.4));
-    this.lastHitNormal = getFaceNormal(0, -3.4);
+    this.lastHit = new THREE.Vector3(-0.06, -8.35, 8.8);
+    this.lastHitNormal = new THREE.Vector3(0, 0, 1);
     this.lastHitZone = 'face';
     this.prevHit = null;
     this.lastPtr = { x: 0, y: 0 };
@@ -212,6 +212,22 @@ class ScalpApp {
     this._bindUI();
     this._bindCanvas();
     this.applyLanguage(this.state.lang);
+
+    this._faceLoadPromise = this.face.load()
+      .then(() => {
+        this.towel.rebuildFaceTowel(this.face);
+        this.care.rebuildFaceMask(this.face);
+        const s = this.face.getFaceSurface(-0.06, -8.35);
+        if (this.state.activeZone === 'face' && s.valid) {
+          this.lastHit.set(s.x, s.y, s.z);
+          this.lastHitNormal.copy(s.normal);
+        }
+        this._buildPreviewWorld();
+        this._needsStaticRender = true;
+      })
+      .catch((err) => {
+        console.error('Face model load failed:', err);
+      });
 
     this._lastFrame = performance.now();
     this._loop = this._loop.bind(this);
@@ -267,7 +283,7 @@ class ScalpApp {
   _getZonePose(zone) {
     if (zone === 'face') {
       return {
-        yaw: 0.12,
+        yaw: 0.16,
         pitch: 1.46,
         dist: this._getDefaultCamDist('face'),
         target: FACE_TARGET.clone(),
@@ -296,9 +312,9 @@ class ScalpApp {
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     if (zone === 'face') {
       if (aspect < 0.85) {
-        return THREE.MathUtils.clamp(9.4 + (0.85 - aspect) * 6.4, 10.6, 12.6);
+        return THREE.MathUtils.clamp(9.4 + (0.85 - aspect) * 5.2, 10.2, 11.8);
       }
-      return 8.6;
+      return 8.4;
     }
     if (aspect < 0.85) {
       return THREE.MathUtils.clamp(11.2 + (0.85 - aspect) * 6.8, 12.6, 14.4);
@@ -348,8 +364,14 @@ class ScalpApp {
 
     if (this.lastHit && this.lastHitNormal) {
       if (zone === 'face') {
-        this.lastHit.set(0, -3.4, getFaceZ(0, -3.4));
-        this.lastHitNormal.copy(getFaceNormal(0, -3.4));
+        const s = this.face?.ready ? this.face.getFaceSurface(-0.06, -8.35) : null;
+        if (s && s.valid) {
+          this.lastHit.set(s.x, s.y, s.z);
+          this.lastHitNormal.copy(s.normal);
+        } else {
+          this.lastHit.set(-0.06, -8.35, 8.8);
+          this.lastHitNormal.set(0, 0, 1);
+        }
         this.lastHitZone = 'face';
       } else {
         this.lastHit.set(0, getScalpHeight(0, 0), 0);
@@ -808,9 +830,9 @@ class ScalpApp {
     const h = hits[0];
     const zone = h.object === this.face.mesh ? 'face' : 'scalp';
     const normal = zone === 'face'
-      ? getFaceNormal(h.point.x, h.point.y)
+      ? (h.face ? h.face.normal.clone().normalize() : this.face.getFaceSurface(h.point.x, h.point.y).normal)
       : getScalpNormal(h.point.x, h.point.z);
-    return { zone, point: h.point, normal };
+    return { zone, point: h.point, normal, uv: h.uv || null };
   }
 
   _handleToolDown(point, normal, zone) {
@@ -1119,7 +1141,10 @@ class ScalpApp {
     this.toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
   }
 
-  startSession() {
+  async startSession() {
+    if (!this.face.ready && this._faceLoadPromise) {
+      await this._faceLoadPromise.catch(() => {});
+    }
     this.state.phase = 'steam';
     this.state.activeZone = this.state.startZone;
     this.state.softness = 0;
@@ -1314,8 +1339,8 @@ class ScalpApp {
     this.camera.aspect = 4 / 3;
     this.camera.updateProjectionMatrix();
     if (zone === 'face') {
-      this.camera.position.set(0.85, -2.25, 13.3);
-      this.camera.lookAt(0, -3.1, 6.2);
+      this.camera.position.set(1.15, -7.85, 14.5);
+      this.camera.lookAt(-0.05, -8.25, 7.6);
     } else {
       this.camera.position.set(0.25, 8.2, 5.4);
       this.camera.lookAt(0, 1.45, 0.05);

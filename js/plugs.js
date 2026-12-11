@@ -1,32 +1,28 @@
 import * as THREE from '../vendor/three.module.min.js';
-import { getFaceZ, getFaceNormal } from './face.js';
 import { FACE_AMOUNT_COUNTS } from './state.js';
 
 function createKeratinPlugGeo() {
-  // Lathe profile along Y: buried bulbous base (-0.18) -> narrow pore neck (-0.01) -> oxidized tip (+0.024)
+  // Micro keratin plug profile along Y: bulbous buried waxy root -> neck -> flush oxidized cap
   const pts = [
-    new THREE.Vector2(0.002, -0.185),
-    new THREE.Vector2(0.036, -0.155),
-    new THREE.Vector2(0.044, -0.105),
-    new THREE.Vector2(0.034, -0.055),
-    new THREE.Vector2(0.025, -0.012),
-    new THREE.Vector2(0.027, 0.008),
-    new THREE.Vector2(0.018, 0.023),
-    new THREE.Vector2(0.001, 0.026),
+    new THREE.Vector2(0.002, -0.165),
+    new THREE.Vector2(0.032, -0.135),
+    new THREE.Vector2(0.038, -0.090),
+    new THREE.Vector2(0.029, -0.045),
+    new THREE.Vector2(0.022, -0.008),
+    new THREE.Vector2(0.023, 0.007),
+    new THREE.Vector2(0.015, 0.017),
+    new THREE.Vector2(0.001, 0.020),
   ];
   const geo = new THREE.LatheGeometry(pts, 9);
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
-    // Dark oxidized head above skin (-0.004..+0.026), creamy yellow-ivory root below
-    const tipT = THREE.MathUtils.clamp((y + 0.008) / 0.026, 0, 1);
-    const r = THREE.MathUtils.lerp(0.98, 0.24, tipT);
-    const g = THREE.MathUtils.lerp(0.90, 0.17, tipT);
-    const b = THREE.MathUtils.lerp(0.68, 0.13, tipT);
-    colors[i * 3] = r;
-    colors[i * 3 + 1] = g;
-    colors[i * 3 + 2] = b;
+    // Darker oxidized crown above pore (-0.004..+0.020), warm creamy-amber root below
+    const tipT = THREE.MathUtils.clamp((y + 0.006) / 0.022, 0, 1);
+    colors[i * 3] = THREE.MathUtils.lerp(0.98, 0.34, tipT);
+    colors[i * 3 + 1] = THREE.MathUtils.lerp(0.89, 0.25, tipT);
+    colors[i * 3 + 2] = THREE.MathUtils.lerp(0.62, 0.16, tipT);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
@@ -46,22 +42,17 @@ export class PlugSystem {
     this.plugMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.42,
+      roughness: 0.44,
       metalness: 0.0,
-      clearcoat: 0.18,
+      clearcoat: 0.2,
     });
     this.plugMesh = null;
 
-    this.hairGeo = new THREE.CylinderGeometry(0.004, 0.008, 0.11, 4);
-    this.hairGeo.translate(0, 0.055, 0);
-    this.hairMat = new THREE.MeshStandardMaterial({ color: 0x1b1410, roughness: 0.55 });
-    this.plugHairMesh = null;
-    this.hairPlugIndices = [];
-
-    this.domeGeo = new THREE.SphereGeometry(0.145, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    this.pusGeo = new THREE.SphereGeometry(0.062, 10, 8);
-    this.looseGeo = new THREE.CapsuleGeometry(0.026, 0.085, 4, 7);
-    this.burstGeo = new THREE.SphereGeometry(0.016, 6, 5);
+    // Subtle low-profile dermatological papule/pustule geometries (no giant glossy balls!)
+    this.domeGeo = new THREE.SphereGeometry(0.075, 12, 9, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    this.pusGeo = new THREE.SphereGeometry(0.026, 9, 7);
+    this.looseGeo = new THREE.CapsuleGeometry(0.022, 0.072, 4, 7);
+    this.burstGeo = new THREE.SphereGeometry(0.013, 6, 5);
 
     this.plugs = [];
     this.pimples = [];
@@ -78,11 +69,6 @@ export class PlugSystem {
       this.group.remove(this.plugMesh);
       this.plugMesh.dispose();
       this.plugMesh = null;
-    }
-    if (this.plugHairMesh) {
-      this.group.remove(this.plugHairMesh);
-      this.plugHairMesh.dispose();
-      this.plugHairMesh = null;
     }
     while (this.pimplesGroup.children.length > 0) {
       const m = this.pimplesGroup.children[0];
@@ -105,153 +91,157 @@ export class PlugSystem {
     this.pimples = [];
     this.looseItems = [];
     this.burstParticles = [];
-    this.hairPlugIndices = [];
   }
 
-  _isForbiddenZone(x, y) {
-    // Skip closed eyelids, nostrils, lips, and outer hairline
-    if (Math.abs(x) > 0.95 && Math.abs(x) < 3.05 && y > -2.02 && y < -1.08) return true;
-    if (Math.abs(x) < 1.38 && y > -5.52 && y < -4.62) return true;
-    if (Math.abs(x) > 0.28 && Math.abs(x) < 0.85 && y > -4.25 && y < -3.78) return true;
-    if (y > 0.72 || y < -6.65 || Math.abs(x) > 4.65) return true;
+  _isForbiddenZone(x, y, normal) {
+    // Skip eye sockets, nostrils underside, closed lips, eyebrows, outer jawline/edges
+    if (Math.abs(x) > 0.85 && Math.abs(x) < 2.95 && y > -7.35 && y < -4.95) return true;
+    if (Math.abs(x) < 1.85 && y > -12.65 && y < -10.45) return true;
+    if (Math.abs(x) < 1.15 && y > -9.9 && y < -8.7 && normal && normal.y < -0.48) return true;
+    if (y > -2.3 || y < -14.1 || Math.abs(x) > 3.65) return true;
+    if (!normal || normal.z < 0.22) return true;
     return false;
   }
 
   _samplePlugPos(kind, existing) {
-    for (let tries = 0; tries < 28; tries++) {
+    if (!this.face.ready) return null;
+
+    for (let tries = 0; tries < 32; tries++) {
       let x;
       let y;
       if (kind === 'blackhead' || kind === 'deepPlug') {
         const zone = Math.random();
         if (zone < 0.48) {
-          // Nose tip & lower dorsum
-          x = (Math.random() - 0.5) * 1.95;
-          y = -3.86 + Math.random() * 1.32;
-        } else if (zone < 0.76) {
-          // Nose wings / alar creases
+          // Dense hero nose tip & lower nasal bridge
+          x = (Math.random() - 0.5) * 1.9 - 0.06;
+          y = -9.18 + Math.random() * 1.75;
+        } else if (zone < 0.78) {
+          // Alar wings & alar creases (both left & right)
           const side = Math.random() < 0.5 ? -1 : 1;
-          x = side * (0.72 + Math.random() * 0.96);
-          y = -3.88 + Math.random() * 1.05;
+          x = side * (0.85 + Math.random() * 0.92) - 0.06;
+          y = -9.22 + Math.random() * 1.35;
         } else {
-          // Upper bridge / glabella
-          x = (Math.random() - 0.5) * 1.35;
-          y = -2.65 + Math.random() * 1.45;
+          // Upper nasal bridge / glabella
+          x = (Math.random() - 0.5) * 1.3 - 0.06;
+          y = -7.45 + Math.random() * 1.65;
         }
       } else if (kind === 'filament') {
         const zone = Math.random();
-        if (zone < 0.52) {
-          x = (Math.random() - 0.5) * 2.75;
-          y = -3.9 + Math.random() * 2.25;
-        } else if (zone < 0.8) {
+        if (zone < 0.54) {
+          x = (Math.random() - 0.5) * 2.5 - 0.06;
+          y = -9.2 + Math.random() * 2.5;
+        } else if (zone < 0.84) {
           const side = Math.random() < 0.5 ? -1 : 1;
-          x = side * (1.45 + Math.random() * 1.55);
-          y = -3.95 + Math.random() * 1.65;
+          x = side * (1.45 + Math.random() * 1.35) - 0.06;
+          y = -9.5 + Math.random() * 1.95;
         } else {
-          x = (Math.random() - 0.5) * 1.85;
-          y = -6.38 + Math.random() * 0.78;
+          x = (Math.random() - 0.5) * 1.75 - 0.06;
+          y = -13.9 + Math.random() * 1.1;
         }
       } else {
-        // Pimple zones: inner cheeks, nasal wing margins, central forehead, chin (visible in mobile portrait too!)
+        // Pimples: inner cheeks, nasal-wing folds, forehead center & chin (keep nose clean for blackheads!)
         const zone = Math.random();
-        if (zone < 0.44) {
+        if (zone < 0.48) {
           const side = Math.random() < 0.5 ? -1 : 1;
-          x = side * (1.25 + Math.random() * 1.45);
-          y = -4.25 + Math.random() * 1.85;
-        } else if (zone < 0.72) {
-          x = (Math.random() - 0.5) * 3.1;
-          y = -0.5 + Math.random() * 0.95;
-        } else if (zone < 0.88) {
-          x = (Math.random() - 0.5) * 1.7;
-          y = -6.25 + Math.random() * 0.72;
+          x = side * (1.65 + Math.random() * 1.45) - 0.06;
+          y = -9.9 + Math.random() * 2.25;
+        } else if (zone < 0.74) {
+          x = (Math.random() - 0.5) * 2.8 - 0.06;
+          y = -4.65 + Math.random() * 1.45;
+        } else if (zone < 0.9) {
+          x = (Math.random() - 0.5) * 1.6 - 0.06;
+          y = -13.85 + Math.random() * 1.05;
         } else {
           const side = Math.random() < 0.5 ? -1 : 1;
-          x = side * (0.98 + Math.random() * 0.48);
-          y = -3.75 + Math.random() * 0.85;
+          x = side * (1.2 + Math.random() * 0.5) - 0.06;
+          y = -9.15 + Math.random() * 0.95;
         }
       }
 
-      if (this._isForbiddenZone(x, y)) continue;
-      const minD = kind === 'pimple' ? 0.52 : kind === 'deepPlug' ? 0.24 : 0.14;
+      const hit = this.face.sampleSurfacePoint(x, y);
+      if (!hit || this._isForbiddenZone(hit.point.x, hit.point.y, hit.normal)) continue;
+      if (kind === 'pimple' && hit.normal.z < 0.35) continue;
+
+      const minD = kind === 'pimple' ? 0.58 : kind === 'deepPlug' ? 0.22 : 0.125;
       let clear = true;
-      for (let i = existing.length - 1; i >= Math.max(0, existing.length - 48); i--) {
+      for (let i = existing.length - 1; i >= Math.max(0, existing.length - 54); i--) {
         const o = existing[i];
-        if (Math.hypot(x - o.x, y - o.y) < minD) {
+        if (Math.hypot(hit.point.x - o.x, hit.point.y - o.y) < minD) {
           clear = false;
           break;
         }
       }
-      if (clear) return { x, y };
+      if (clear) return hit;
     }
     return null;
   }
 
   generate(preset, amountId, settings) {
     this.clear();
+    if (!this.face.ready) return 0;
 
-    const baseTotal = FACE_AMOUNT_COUNTS[amountId] || 220;
+    const baseTotal = FACE_AMOUNT_COUNTS[amountId] || 320;
     const mult = settings.amountMultiplier * (settings.quality === 'light' ? 0.72 : 1.0);
-    const total = Math.max(60, Math.round(baseTotal * mult));
+    const total = Math.max(80, Math.round(baseTotal * mult));
 
-    const pimpleRatio = preset.pimpleRatio ?? 0.14;
-    const deepRatio = 0.08 + (preset.flakeSize || 0.5) * 0.06;
-    const bhRatio = preset.blackheadRatio ?? 0.46;
-
-    const pimpleTarget = Math.max(8, Math.min(34, Math.round(total * pimpleRatio)));
-    const plugTarget = Math.max(48, total - pimpleTarget);
-    const deepCount = Math.max(6, Math.round(plugTarget * deepRatio));
-    const bhCount = Math.max(18, Math.round(plugTarget * bhRatio));
-    const filamentCount = Math.max(12, plugTarget - deepCount - bhCount);
+    const pimpleTarget = Math.max(6, Math.min(22, Math.round(14 * (preset.pimpleRatio ?? 0.15) / 0.16 * settings.amountMultiplier)));
+    const plugTarget = Math.max(64, total - pimpleTarget);
+    const deepCount = Math.max(8, Math.round(plugTarget * (0.08 + (settings.flakeSize || 0.5) * 0.05)));
+    const bhCount = Math.max(24, Math.round(plugTarget * (preset.blackheadRatio ?? 0.48)));
+    const filamentCount = Math.max(16, plugTarget - deepCount - bhCount);
 
     const plugEntries = [];
     const pushPlug = (kind) => {
-      const p = this._samplePlugPos(kind, plugEntries);
-      if (!p) return;
-      const z = getFaceZ(p.x, p.y);
-      const normal = getFaceNormal(p.x, p.y);
+      const hit = this._samplePlugPos(kind, plugEntries);
+      if (!hit) return;
 
       const isDeep = kind === 'deepPlug';
       const isBh = kind === 'blackhead';
       const radiusScale = isDeep
-        ? 1.1 + Math.random() * 0.45
+        ? 0.92 + Math.random() * 0.42
         : isBh
-          ? 0.78 + Math.random() * 0.42
-          : 0.55 + Math.random() * 0.32;
+          ? 0.68 + Math.random() * 0.38
+          : 0.48 + Math.random() * 0.28;
       const lenScale = isDeep
-        ? 1.25 + Math.random() * 0.55
+        ? 1.15 + Math.random() * 0.52
         : isBh
-          ? 0.88 + Math.random() * 0.42
-          : 0.65 + Math.random() * 0.3;
+          ? 0.80 + Math.random() * 0.40
+          : 0.60 + Math.random() * 0.26;
 
+      // Natural hanakakusen palette: golden-yellow, mustard-tan, olive-brown, dark brown
       const darkness = preset.plugDarkness ?? 0.65;
       const col = new THREE.Color();
-      if (isBh || isDeep) {
-        col.setRGB(
-          THREE.MathUtils.lerp(1.0, 0.84, darkness * 0.45) + (Math.random() - 0.5) * 0.06,
-          THREE.MathUtils.lerp(0.95, 0.78, darkness * 0.45) + (Math.random() - 0.5) * 0.05,
-          THREE.MathUtils.lerp(0.84, 0.62, darkness * 0.45) + (Math.random() - 0.5) * 0.05
-        );
+      const toneRoll = Math.random();
+      if (toneRoll < 0.28 * darkness) {
+        // Oxidized darker brown/olive plug
+        col.setRGB(0.68 + Math.random() * 0.12, 0.56 + Math.random() * 0.10, 0.40 + Math.random() * 0.08);
+      } else if (isBh || isDeep) {
+        // Warm golden-amber / mustard-tan keratin plug
+        col.setRGB(0.95 + Math.random() * 0.06, 0.84 + Math.random() * 0.09, 0.54 + Math.random() * 0.14);
       } else {
-        col.setRGB(1.02, 0.96, 0.82);
+        // Pale creamy filament
+        col.setRGB(0.99, 0.94, 0.76);
       }
 
-      const sizeMm = Number((lenScale * (isDeep ? 2.4 : isBh ? 1.55 : 0.95)).toFixed(1));
-      const hasHair = isDeep && Math.random() < 0.32;
+      const sizeMm = Number((lenScale * (isDeep ? 2.45 : isBh ? 1.55 : 0.92)).toFixed(1));
+      this.face.addPoreRimUV(hit.uv.x, hit.uv.y, 1.4 * radiusScale);
 
       plugEntries.push({
         index: plugEntries.length,
         kind,
-        x: p.x,
-        y: p.y,
-        z,
-        normal,
+        x: hit.point.x,
+        y: hit.point.y,
+        z: hit.point.z,
+        u: hit.uv.x,
+        v: hit.uv.y,
+        normal: hit.normal,
         radiusScale,
         lenScale,
         extrude: 0,
         adhesion: isDeep ? 0.78 + settings.hardness * 0.32 : isBh ? 0.52 + settings.hardness * 0.25 : 0.34,
         requiredPull: 0.22 + lenScale * 0.14,
         sizeMm,
-        hasHair,
-        colorHex: isBh || isDeep ? 0xecd28e : 0xf4e8be,
+        colorHex: isBh || isDeep ? 0xead08c : 0xf4e8be,
         instanceColor: col,
         removed: false,
         intact: true,
@@ -273,80 +263,62 @@ export class PlugSystem {
         const it = plugEntries[i];
         this._updatePlugMatrix(it);
         this.plugMesh.setColorAt(i, it.instanceColor);
-        if (it.hasHair) {
-          this.hairPlugIndices.push(i);
-        }
       }
       this.plugMesh.instanceMatrix.needsUpdate = true;
       if (this.plugMesh.instanceColor) this.plugMesh.instanceColor.needsUpdate = true;
       this.group.add(this.plugMesh);
-
-      if (this.hairPlugIndices.length > 0) {
-        this.plugHairMesh = new THREE.InstancedMesh(this.hairGeo, this.hairMat, this.hairPlugIndices.length);
-        for (let hi = 0; hi < this.hairPlugIndices.length; hi++) {
-          const it = this.plugs[this.hairPlugIndices[hi]];
-          it.hairSlot = hi;
-          this._updatePlugHairMatrix(it);
-        }
-        this.plugHairMesh.instanceMatrix.needsUpdate = true;
-        this.group.add(this.plugHairMesh);
-      }
     }
 
-    // Raised 3D whitehead pimples with painted inflammatory halos
+    // Subtle skin-blended inflammatory pimples with tiny creamy whitehead tip
     const pimpleCoords = [];
     for (let i = 0; i < pimpleTarget; i++) {
-      const p = this._samplePlugPos('pimple', pimpleCoords);
-      if (!p) break;
-      pimpleCoords.push(p);
-      const z = getFaceZ(p.x, p.y);
-      const normal = getFaceNormal(p.x, p.y);
+      const hit = this._samplePlugPos('pimple', pimpleCoords);
+      if (!hit) break;
+      pimpleCoords.push({ x: hit.point.x, y: hit.point.y });
 
-      const scale = 0.72 + Math.random() * 0.55;
-      const ripe = Math.random() > 0.18;
-      const sizeMm = Number((scale * 2.2).toFixed(1));
+      const scale = 0.72 + Math.random() * 0.42;
+      const ripe = Math.random() > 0.15;
+      const sizeMm = Number((scale * 1.95).toFixed(1));
 
       const domeMat = new THREE.MeshPhysicalMaterial({
-        color: ripe ? 0xde827b : 0xd99087,
-        roughness: 0.38,
-        clearcoat: 0.35,
+        color: ripe ? 0xbd7363 : 0xb87a6c,
+        roughness: 0.62,
+        clearcoat: 0.10,
       });
       const pusMat = new THREE.MeshPhysicalMaterial({
-        color: 0xf7efd2,
-        emissive: 0x3a321a,
-        emissiveIntensity: 0.12,
-        roughness: 0.25,
-        clearcoat: 0.45,
+        color: 0xf4ecd0,
+        roughness: 0.34,
+        clearcoat: 0.25,
       });
 
       const root = new THREE.Group();
-      root.position.set(p.x, p.y, z).addScaledVector(normal, -0.015);
-      this._q.setFromUnitVectors(this._up, normal);
+      root.position.copy(hit.point).addScaledVector(hit.normal, -0.018);
+      this._q.setFromUnitVectors(this._up, hit.normal);
       root.quaternion.copy(this._q);
-      root.scale.set(scale, scale * 0.75, scale);
+      root.scale.set(scale, scale * 0.36, scale);
 
       const dome = new THREE.Mesh(this.domeGeo, domeMat);
-      dome.scale.set(1.0, 0.85, 1.0);
-      dome.castShadow = false;
       dome.receiveShadow = true;
 
       const pus = new THREE.Mesh(this.pusGeo, pusMat);
-      pus.position.set(0, 0.068, 0);
+      pus.position.set(0, 0.054, 0);
       pus.scale.set(ripe ? 1.0 : 0.65, ripe ? 0.85 : 0.5, ripe ? 1.0 : 0.65);
 
       root.add(dome, pus);
       root.userData.domeMat = domeMat;
       root.userData.pusMat = pusMat;
       this.pimplesGroup.add(root);
-      this.face.addPimpleHalo(p.x, p.y, 0.32 * scale, 0.62);
+      this.face.addPimpleHaloUV(hit.uv.x, hit.uv.y, 0.015 * scale, 0.56);
 
       this.pimples.push({
         index: this.pimples.length,
         kind: 'pimple',
-        x: p.x,
-        y: p.y,
-        z,
-        normal,
+        x: hit.point.x,
+        y: hit.point.y,
+        z: hit.point.z,
+        u: hit.uv.x,
+        v: hit.uv.y,
+        normal: hit.normal,
         scale,
         sizeMm,
         ripe,
@@ -357,7 +329,6 @@ export class PlugSystem {
         group: root,
         dome,
         pus,
-        posVec: new THREE.Vector3(p.x, p.y, z),
       });
     }
 
@@ -372,14 +343,10 @@ export class PlugSystem {
       this._dummy.updateMatrix();
       this.plugMesh.setMatrixAt(it.index, this._dummy.matrix);
       this.plugMesh.instanceMatrix.needsUpdate = true;
-      if (it.hairSlot !== undefined && this.plugHairMesh) {
-        this.plugHairMesh.setMatrixAt(it.hairSlot, this._dummy.matrix);
-        this.plugHairMesh.instanceMatrix.needsUpdate = true;
-      }
       return;
     }
 
-    const slide = it.extrude * 0.21 * it.lenScale;
+    const slide = it.extrude * 0.185 * it.lenScale;
     this._q.setFromUnitVectors(this._up, it.normal);
     this._dummy.position.set(it.x, it.y, it.z).addScaledVector(it.normal, slide);
     this._dummy.quaternion.copy(this._q);
@@ -387,31 +354,6 @@ export class PlugSystem {
     this._dummy.updateMatrix();
     this.plugMesh.setMatrixAt(it.index, this._dummy.matrix);
     this.plugMesh.instanceMatrix.needsUpdate = true;
-
-    if (it.hairSlot !== undefined && this.plugHairMesh) {
-      this._updatePlugHairMatrix(it);
-    }
-  }
-
-  _updatePlugHairMatrix(it) {
-    if (!this.plugHairMesh || it.hairSlot === undefined) return;
-    if (it.removed) {
-      this._dummy.position.set(0, 0, -50);
-      this._dummy.scale.set(0, 0, 0);
-      this._dummy.updateMatrix();
-      this.plugHairMesh.setMatrixAt(it.hairSlot, this._dummy.matrix);
-      this.plugHairMesh.instanceMatrix.needsUpdate = true;
-      return;
-    }
-    const slide = (it.extrude * 0.21 + 0.022) * it.lenScale;
-    this._q.setFromUnitVectors(this._up, it.normal);
-    this._dummy.position.set(it.x, it.y, it.z).addScaledVector(it.normal, slide);
-    this._dummy.quaternion.copy(this._q);
-    this._dummy.rotateX(0.18);
-    this._dummy.scale.setScalar(1.0);
-    this._dummy.updateMatrix();
-    this.plugHairMesh.setMatrixAt(it.hairSlot, this._dummy.matrix);
-    this.plugHairMesh.instanceMatrix.needsUpdate = true;
   }
 
   getRemainingCount() {
@@ -434,10 +376,10 @@ export class PlugSystem {
     const m = new THREE.Mesh(this.looseGeo, mat);
     const tang = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, 0).normalize();
     m.position.set(it.x, it.y, it.z)
-      .addScaledVector(it.normal, 0.045)
-      .addScaledVector(tang, 0.05);
+      .addScaledVector(it.normal, 0.04)
+      .addScaledVector(tang, 0.045);
     m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    const sc = it.kind === 'pimple' ? 1.15 : Math.max(0.6, (it.lenScale || 0.9) * 0.8);
+    const sc = it.kind === 'pimple' ? 1.05 : Math.max(0.58, (it.lenScale || 0.85) * 0.78);
     m.scale.setScalar(sc);
     this.looseGroup.add(m);
     this.looseItems.push({
@@ -461,13 +403,13 @@ export class PlugSystem {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xfbf4dc,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.85,
       });
       const m = new THREE.Mesh(this.burstGeo, mat);
-      m.position.set(it.x, it.y, it.z).addScaledVector(it.normal, 0.06);
-      const vel = it.normal.clone().multiplyScalar(0.9 + Math.random() * 0.9);
-      vel.x += (Math.random() - 0.5) * 1.1;
-      vel.y += (Math.random() - 0.5) * 1.1;
+      m.position.set(it.x, it.y, it.z).addScaledVector(it.normal, 0.045);
+      const vel = it.normal.clone().multiplyScalar(0.85 + Math.random() * 0.85);
+      vel.x += (Math.random() - 0.5) * 0.95;
+      vel.y += (Math.random() - 0.5) * 0.95;
       this.burstGroup.add(m);
       this.burstParticles.push({ mesh: m, mat, vel, age: 0 });
     }
@@ -495,7 +437,7 @@ export class PlugSystem {
       if (it.extrude >= 0.92) {
         it.removed = true;
         this._updatePlugMatrix(it);
-        this.face.addEmptyPore(it.x, it.y, 0.068 * it.radiusScale);
+        this.face.addEmptyPoreUV(it.u, it.v, 2.1 * it.radiusScale);
         const rec = {
           kind: it.kind,
           sizeMm: it.sizeMm,
@@ -527,8 +469,8 @@ export class PlugSystem {
         m.deflating = true;
         m.deflateT = 0;
         m.pus.visible = false;
-        this.face.clearHaloAt(m.x, m.y, 0.36 * m.scale);
-        this.face.addRednessSpot(m.x, m.y, 0.24 * m.scale, 0.38);
+        this.face.clearHaloUV(m.u, m.v, 0.017 * m.scale);
+        this.face.addRednessAtUV(m.u, m.v, 0.012 * m.scale, 0.34);
         this._spawnBurst(m);
 
         const rec = {
@@ -565,7 +507,6 @@ export class PlugSystem {
       if (it.removed) continue;
       const d = Math.hypot(it.x - point.x, it.y - point.y, it.z - point.z);
       if (d > maxRadius) continue;
-      // Prioritize deep plugs and already protruding blackheads
       const bias = it.extrude > 0.2 ? -0.18 : it.kind === 'deepPlug' ? -0.12 : 0;
       if (d + bias < bestScore) {
         bestScore = d + bias;
@@ -582,14 +523,13 @@ export class PlugSystem {
     item.extrude = Math.max(item.extrude, progress);
     this._updatePlugMatrix(item);
 
-    // Pulling too fast before unsoftened plug clears pore causes snap!
     const snapSpeed = 3.2 + softness * 5.8 + (item.kind === 'deepPlug' ? 0.6 : 0);
     if (progress > 0.24 && progress < 0.88 && speed > snapSpeed) {
       item.removed = true;
       item.intact = false;
       item.snapped = true;
       this._updatePlugMatrix(item);
-      this.face.addEmptyPore(item.x, item.y, 0.055 * item.radiusScale);
+      this.face.addEmptyPoreUV(item.u, item.v, 3.2 * item.radiusScale);
       return { status: 'shattered', plug: item };
     }
 
@@ -597,7 +537,7 @@ export class PlugSystem {
       item.removed = true;
       item.intact = true;
       this._updatePlugMatrix(item);
-      this.face.addEmptyPore(item.x, item.y, 0.072 * item.radiusScale);
+      this.face.addEmptyPoreUV(item.u, item.v, 4.0 * item.radiusScale);
       return { status: 'intact', plug: item };
     }
 
@@ -622,7 +562,7 @@ export class PlugSystem {
       if (it.extrude >= 0.94) {
         it.removed = true;
         this._updatePlugMatrix(it);
-        this.face.addEmptyPore(it.x, it.y, 0.062 * it.radiusScale);
+        this.face.addEmptyPoreUV(it.u, it.v, 3.6 * it.radiusScale);
         sucked.push({
           kind: it.kind,
           sizeMm: it.sizeMm,
@@ -660,13 +600,12 @@ export class PlugSystem {
       }
     }
 
-    // Protruding blackheads >52% emerged get cleanly wiped off with the wet tissue
     for (const it of this.plugs) {
       if (it.removed || it.extrude < 0.52) continue;
       if ((it.x - point.x) ** 2 + (it.y - point.y) ** 2 <= r2 * 0.72) {
         it.removed = true;
         this._updatePlugMatrix(it);
-        this.face.addEmptyPore(it.x, it.y, 0.068 * it.radiusScale);
+        this.face.addEmptyPoreUV(it.u, it.v, 2.1 * it.radiusScale);
         const rec = { kind: it.kind, sizeMm: it.sizeMm, intact: true, colorHex: it.colorHex };
         removed.push(rec);
         captured.push(rec);
@@ -687,7 +626,7 @@ export class PlugSystem {
 
       it.removed = true;
       this._updatePlugMatrix(it);
-      this.face.addEmptyPore(it.x, it.y, 0.065 * it.radiusScale);
+      this.face.addEmptyPoreUV(it.u, it.v, 3.8 * it.radiusScale);
 
       picked.push({
         kind: it.kind,
@@ -716,7 +655,7 @@ export class PlugSystem {
       b.age += dt;
       b.vel.y -= dt * 2.4;
       b.mesh.position.addScaledVector(b.vel, dt);
-      b.mat.opacity = Math.max(0, 0.88 * (1 - b.age * 1.9));
+      b.mat.opacity = Math.max(0, 0.85 * (1 - b.age * 1.9));
       if (b.age >= 0.55) {
         this.burstGroup.remove(b.mesh);
         b.mat.dispose();
