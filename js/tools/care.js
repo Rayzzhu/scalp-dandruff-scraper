@@ -1,5 +1,4 @@
 import * as THREE from '../../vendor/three.module.min.js';
-import { getFaceZ, getFaceNormal } from '../face.js';
 
 export class CareTools {
   constructor() {
@@ -70,16 +69,6 @@ export class CareTools {
     this.group.add(this.massager);
 
     // 3. Translucent frosted hydrogel facial nose & cheek soothing sheet mask
-    const maskGeo = new THREE.PlaneGeometry(6.6, 3.2, 30, 18);
-    const mPos = maskGeo.attributes.position;
-    for (let i = 0; i < mPos.count; i++) {
-      const lx = mPos.getX(i);
-      const ly = mPos.getY(i) - 3.05;
-      const n = getFaceNormal(lx, ly);
-      const z = getFaceZ(lx, ly);
-      mPos.setXYZ(i, lx + n.x * 0.055, ly + n.y * 0.055, z + n.z * 0.055);
-    }
-    maskGeo.computeVertexNormals();
     this.faceMaskMat = new THREE.MeshPhysicalMaterial({
       color: 0xfbfaf7,
       transparent: true,
@@ -87,9 +76,11 @@ export class CareTools {
       roughness: 0.16,
       clearcoat: 0.9,
       clearcoatRoughness: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
       side: THREE.DoubleSide,
     });
-    this.faceMaskMesh = new THREE.Mesh(maskGeo, this.faceMaskMat);
+    this.faceMaskMesh = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.5, 30, 18), this.faceMaskMat);
     this.faceMaskMesh.visible = false;
     this.group.add(this.faceMaskMesh);
 
@@ -105,6 +96,22 @@ export class CareTools {
       clearcoat: 1.0,
     });
     this._up = new THREE.Vector3(0, 1, 0);
+  }
+
+  rebuildFaceMask(face) {
+    if (!face || !face.ready) return;
+    const maskGeo = new THREE.PlaneGeometry(6.2, 3.4, 30, 18);
+    const mPos = maskGeo.attributes.position;
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < mPos.count; i++) {
+      const lx = mPos.getX(i) - 0.06;
+      const ly = mPos.getY(i) - 8.15;
+      face.projectToFace(lx, ly, 0.088, tmp);
+      mPos.setXYZ(i, tmp.x, tmp.y, tmp.z);
+    }
+    maskGeo.computeVertexNormals();
+    if (this.faceMaskMesh.geometry) this.faceMaskMesh.geometry.dispose();
+    this.faceMaskMesh.geometry = maskGeo;
   }
 
   setStep(step, zone = 'scalp') {

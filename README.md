@@ -101,3 +101,7 @@ npm start
     ├── summary.js             # Dual Before/After card + PNG export/share
     └── tools/                 # towel, extractor, tissue, comb, scraper, tweezers, vacuum, strip, brush, care
 ```
+
+### 📜 Third-Party Assets & Attribution
+
+- **3D Head Scan Model & Textures**: *Infinite, 3D Head Scan* by Lee Perry-Smith (Infinite Realities, `vendor/models/LeePerrySmith.glb`), licensed under [Creative Commons Attribution 3.0 Unported (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/) — sourced from official Three.js examples (`mrdoob/three.js`). See [LeePerrySmith_License.txt](./vendor/models/LeePerrySmith_License.txt).

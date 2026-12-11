@@ -1,33 +1,33 @@
 import * as THREE from '../vendor/three.module.min.js';
 
-export const SCALP_SPAN_X = 13.2;
-export const SCALP_SPAN_Z = 15.0;
+export const SCALP_SPAN_X = 11.4;
+export const SCALP_SPAN_Z = 12.6;
 
 export function partCenterX(z) {
   return (
-    0.26 * Math.sin(z * 0.36 + 0.35) +
-    0.11 * Math.cos(z * 0.85 - 0.2) +
+    0.24 * Math.sin(z * 0.38 + 0.35) +
+    0.10 * Math.cos(z * 0.88 - 0.2) +
     0.04 * Math.sin(z * 1.9)
   );
 }
 
 export function partHalfWidth(z) {
   return (
-    1.08 +
-    0.14 * Math.sin(z * 0.62 + 0.5) +
-    0.08 * Math.cos(z * 1.45)
+    0.98 +
+    0.12 * Math.sin(z * 0.62 + 0.5) +
+    0.07 * Math.cos(z * 1.45)
   );
 }
 
 export function getScalpHeight(x, z) {
-  const rx = 8.4;
-  const rz = 9.6;
+  const rx = 6.0;
+  const rz = 7.0;
   const nx = x / rx;
   const nz = z / rz;
   const r2 = nx * nx + nz * nz;
-  const dome = 3.15 * Math.sqrt(Math.max(0.05, 1.0 - Math.min(0.95, r2 * 0.72))) - 1.15;
+  const dome = 5.2 * Math.sqrt(Math.max(0.06, 1.0 - Math.min(0.95, r2 * 0.90))) - 3.22;
   const dx = x - partCenterX(z);
-  const groove = -0.08 * Math.exp(-(dx * dx) / 0.44);
+  const groove = -0.075 * Math.exp(-(dx * dx) / 0.42);
   return dome + groove;
 }
 
@@ -105,6 +105,26 @@ function createMicroBumpTexture() {
   return tex;
 }
 
+function createCrownAlphaTexture() {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+
+  const g = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.31, size * 0.5, size * 0.5, size * 0.49);
+  g.addColorStop(0.0, '#fff');
+  g.addColorStop(0.75, '#e8e8e8');
+  g.addColorStop(1.0, '#000');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+
 export class ScalpSystem {
   constructor() {
     this.group = new THREE.Group();
@@ -139,10 +159,14 @@ export class ScalpSystem {
     this.roughTex.anisotropy = 8;
 
     this.bumpTex = createMicroBumpTexture();
+    this.alphaTex = createCrownAlphaTexture();
 
     this.material = new THREE.MeshPhysicalMaterial({
       map: this.diffTex,
       roughnessMap: this.roughTex,
+      alphaMap: this.alphaTex,
+      alphaTest: 0.04,
+      transparent: true,
       bumpMap: this.bumpTex,
       bumpScale: 0.026,
       roughness: 1.0,
