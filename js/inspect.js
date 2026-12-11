@@ -39,7 +39,9 @@ export class InspectController {
 
     const maxDim = Math.max(size.x, size.y, size.z, 1.2);
     const autoDist = Math.max(4.2, maxDim * 1.98);
-    this._distance = distance ? Math.max(distance, autoDist) : autoDist;
+    this._squareDistance = distance ? Math.max(distance, autoDist) : autoDist;
+    const portraitBoost = this.camera.aspect < 0.9 ? 1.0 / Math.max(0.58, this.camera.aspect * 1.32) : 1.0;
+    this._distance = this._squareDistance * portraitBoost;
 
     this.pivot.add(object3D);
     this.pivot.rotation.set(this.rotX, this.rotY, 0);
@@ -60,14 +62,17 @@ export class InspectController {
 
   captureSquareJpeg(size = 512) {
     const prevAspect = this.camera.aspect;
+    const prevZ = this.camera.position.z;
     if (Math.abs(prevAspect - 1) > 0.01) {
       this.camera.aspect = 1;
+      this.camera.position.z = this._squareDistance || prevZ;
       this.camera.updateProjectionMatrix();
     }
     this.renderer.render(this.scene, this.camera);
     const src = this.renderer.domElement;
     if (Math.abs(prevAspect - 1) > 0.01) {
       this.camera.aspect = prevAspect;
+      this.camera.position.z = prevZ;
       this.camera.updateProjectionMatrix();
     }
     const c = document.createElement('canvas');

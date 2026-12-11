@@ -83,6 +83,25 @@ export class TweezersTool {
     this._releaseTimer = setTimeout(() => this.releaseHeld(), 950);
   }
 
+  holdPlug(plug) {
+    this.releaseHeld();
+    if (!plug) return;
+    const len = 0.22 * (plug.lenScale || 1.0);
+    const geo = new THREE.CylinderGeometry(0.022, 0.038, len, 8);
+    const mat = new THREE.MeshStandardMaterial({
+      color: plug.colorHex || 0xf2df9e,
+      roughness: 0.42,
+      metalness: 0.0,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.userData.ownedGeo = true;
+    m.position.set(0, 0.02, -0.08);
+    m.rotation.set(0.45, 0.15, 0.2);
+    this.model.add(m);
+    this.heldMesh = m;
+    this._releaseTimer = setTimeout(() => this.releaseHeld(), 950);
+  }
+
   releaseHeld() {
     if (this._releaseTimer) {
       clearTimeout(this._releaseTimer);
@@ -90,6 +109,9 @@ export class TweezersTool {
     }
     if (this.heldMesh) {
       this.model.remove(this.heldMesh);
+      if (this.heldMesh.userData?.ownedGeo) {
+        this.heldMesh.geometry?.dispose();
+      }
       this.heldMesh.material?.dispose();
       this.heldMesh = null;
     }

@@ -79,6 +79,11 @@ async function main() {
   const token = getToken();
   if (!token) throw new Error('No GitHub token from gh auth token');
   const allowCreateRepo = process.argv.includes('--create-repo');
+  const msgIdx = process.argv.indexOf('--message');
+  const commitMessage =
+    msgIdx !== -1 && process.argv[msgIdx + 1]
+      ? process.argv[msgIdx + 1]
+      : 'Update Face & Scalp Spa Simulator';
 
   // 1. Check repository existence
   const repoRes = await ghApi(token, `/repos/${OWNER}/${REPO}`);
@@ -175,7 +180,7 @@ async function main() {
   const commitRes = await ghApi(token, `/repos/${OWNER}/${REPO}/git/commits`, {
     method: 'POST',
     body: {
-      message: 'Fix GPT review P0/P1 issues, touch offset, and PNG icons',
+      message: commitMessage,
       tree: treeRes.data.sha,
       parents: [parentSha],
     },
