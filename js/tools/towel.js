@@ -1,31 +1,117 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { getScalpHeight } from '../scalp.js';
 
+// Relax a height field constrained by the scan. Fixed XY (or XZ) coordinates
+// prevent triangles folding through one another around nostrils and eyelids.
+export function drapeSheet(geometry, sample, passes, axis = 2) {
+  const { position, uv } = geometry.attributes;
+  const stride = geometry.parameters.widthSegments + 1;
+  const floor = new Float32Array(position.count);
+  for (let i = 0; i < position.count; i++) {
+    floor[i] = sample(i, uv.getX(i), uv.getY(i));
+  }
+  let height = floor.slice(), next = new Float32Array(position.count);
+  for (let k = 0; k < passes; k++) {
+    for (let i = 0; i < position.count; i++) {
+      const x = i % stride, h = height[i];
+      const mean = (2 * h + (x ? height[i - 1] : h) + (x < stride - 1 ? height[i + 1] : h)
+        + (height[i - stride] ?? h) + (height[i + stride] ?? h)) / 6;
+      next[i] = Math.max(floor[i] - (k >= passes - 2 ? 0.035 : 0), mean);
+    }
+    [height, next] = [next, height];
+  }
+  for (let i = 0; i < position.count; i++) position.array[3 * i + axis] = height[i];
+  geometry.computeVertexNormals();
+  return position.array.slice();
+}
+
 function createTowelTexture() {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = c.height = 768;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#F5F2EC';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Terrycloth waffle weave
-  for (let y = 0; y < 512; y += 8) {
-    for (let x = 0; x < 512; x += 8) {
-      const shade = 232 + Math.floor(Math.random() * 18);
-      ctx.fillStyle = `rgb(${shade},${shade - 3},${shade - 8})`;
-      ctx.fillRect(x, y, 6, 6);
+  const image = ctx.createImageData(c.width, c.height);
+  // Offset neighbouring rows of looped yarn. Weave the trim into the
+  // diffuse texture so the two borders stay at the hem as it curls.
+  for (let y = 0; y < c.height; y++) {
+    const edge = Math.min(y, c.height - 1 - y);
+    const band = (edge >= 45 && edge < 57) || (edge >= 65 && edge < 69);
+    const seam = edge < 4 || edge === 20 || edge === 21;
+    for (let x = 0; x < c.width; x++) {
+      const i = (y * c.width + x) * 4;
+      const thread = Math.cos((x + 1.6 * Math.sin(0.85 * y)) * 1.5);
+      const loop = 0.56 * thread + 0.44 * Math.sin(1.2 * y + 1.2 * thread);
+      const speck = (Math.random() - 0.5) * 33;
+      const shade = loop * (edge < 22 ? 6 : 16) + speck - (seam ? 23 : 0);
+      image.data[i] = (band ? 139 : 235) + shade;
+      image.data[i + 1] = (band ? 157 : 222) + shade;
+      image.data[i + 2] = (band ? 147 : 203) + shade;
+      image.data[i + 3] = 255;
     }
   }
-  ctx.fillStyle = 'rgba(138, 106, 82, 0.22)';
-  ctx.fillRect(0, 46, 512, 12);
-  ctx.fillRect(0, 454, 512, 12);
-
+  ctx.putImageData(image, 0, 0);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2, 2);
+  tex.anisotropy = 2;
   return tex;
+}
+
+function createSteamTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const ctx = c.getContext('2d');
+  for (let j = 0; j < 10; j++) {
+    const x = 48 + 10 * Math.sin(0.65 * j);
+    const y = 26 + j * 4.6;
+    const glow = ctx.createRadialGradient(x, y, 0, x, y, 18 + 0.8 * j);
+    glow.addColorStop(0, 'rgba(255,255,255,0.27)');
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, 96, 96);
+  }
+  return new THREE.CanvasTexture(c);
+}
+
+function makeTowel(face) {
+  const geo = new THREE.PlaneGeometry(1, 1, 62, 54);
+  const pos = geo.attributes.position;
+  const rest = drapeSheet(geo, (i, u, v) => {
+    const a = 2 * u - 1, b = 2 * v - 1;
+    const x = a * (face ? 4.45 - 0.42 * b ** 8 : 5.2 - 1.55 * b ** 4);
+    const hem = Math.min(u, v, 1 - u, 1 - v);
+    const trim = 0.064 * Math.exp(-((hem - 0.023) ** 2) / 0.00028);
+    const fold = 0.066 * Math.sin(x * 2.1 + b * 4) + 0.032 * Math.cos(3.2 * x - 10 * b);
+    if (face) {
+      const y = -8.08 + b * (3.43 - 0.31 * a ** 8) + 0.075 * Math.sin(x * 1.8 + b);
+      pos.setXY(i, x, y);
+      const surface = face.getFaceSurface(x, y);
+      return (surface.valid ? surface.z : 4.2) + 0.39 + trim + fold;
+    }
+    const z = -b * (5.45 - 1.05 * a ** 4);
+    pos.setXYZ(i, x, 0, z);
+    return getScalpHeight(x, z) + 0.49 + trim + fold;
+  }, face ? 54 : 26, face ? 2 : 1);
+  geo.userData.rest = rest;
+  return geo;
+}
+
+function liftHem(mesh, face, t) {
+  const { position, uv } = mesh.geometry.attributes;
+  const rest = mesh.geometry.userData.rest;
+  if (!rest) return;
+  // The pull starts at one corner. Lift before translating to keep the
+  // underside clear of the scan even when an edge passes over the nose.
+  for (let i = 0; i < position.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    const delay = 0.31 * (face ? 1 - v : v) + 0.12 * u;
+    const pull = THREE.MathUtils.smoothstep(t, delay, 1);
+    const lift = 3.7 * pull + Math.sin(pull * Math.PI) * (face ? 2.6 : 0.95);
+    const slide = 10.8 * pull * pull;
+    const x = rest[3 * i], y = rest[3 * i + 1], z = rest[3 * i + 2];
+    if (face) position.setXYZ(i, x - slide, y + 0.34 * slide + 0.55 * pull, z + lift);
+    else position.setXYZ(i, x + slide, y + lift, z - 0.54 * slide);
+  }
+  position.needsUpdate = true;
+  mesh.geometry.computeVertexNormals();
 }
 
 export class TowelTool {
@@ -33,63 +119,28 @@ export class TowelTool {
     this.face = face;
     this.group = new THREE.Group();
     this.group.visible = false;
-
-    const geo = new THREE.PlaneGeometry(10.8, 11.8, 44, 44);
-    geo.rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      const fold = 0.08 * Math.sin(x * 1.4 + z * 0.7);
-      pos.setY(i, getScalpHeight(x, z) + 0.36 + fold);
-    }
-    geo.computeVertexNormals();
-
     const tex = createTowelTexture();
     const mat = new THREE.MeshStandardMaterial({
-      map: tex,
-      bumpMap: tex,
-      bumpScale: 0.04,
-      roughness: 0.92,
-      side: THREE.DoubleSide,
+      map: tex, bumpMap: tex, bumpScale: 0.105, roughness: 0.96, side: THREE.DoubleSide,
     });
 
-    this.towelMesh = new THREE.Mesh(geo, mat);
-    this.towelMesh.castShadow = true;
-    this.group.add(this.towelMesh);
+    this.towelMesh = new THREE.Mesh(makeTowel(null), mat);
+    this.faceTowelMesh = new THREE.Mesh(new THREE.PlaneGeometry(), mat);
+    this.towelMesh.castShadow = this.faceTowelMesh.castShadow = true;
+    this.group.add(this.towelMesh, this.faceTowelMesh);
+    if (face?.ready) this.rebuildFaceTowel(face);
 
-    this.faceTowelMesh = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 8.6, 40, 36), mat);
-    this.faceTowelMesh.castShadow = true;
-    this.group.add(this.faceTowelMesh);
-    if (this.face && this.face.ready) {
-      this.rebuildFaceTowel(this.face);
-    }
-
-    // Rising translucent steam wisps (both crown & face)
+    const mist = createSteamTexture();
     this.steamParticles = [];
-    const puffGeo = new THREE.SphereGeometry(0.42, 10, 10);
-    for (let i = 0; i < 32; i++) {
-      const pMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: mist, color: 0xfff9f2, transparent: true, opacity: 0,
+        depthWrite: false, toneMapped: false,
       });
-      const m = new THREE.Mesh(puffGeo, pMat);
-      this.group.add(m);
-      const isFace = i >= 18;
-      this.steamParticles.push({
-        mesh: m,
-        mat: pMat,
-        isFace,
-        life: Math.random(),
-        x: (Math.random() - 0.5) * (isFace ? 5.2 : 6.8),
-        y: -10.8 + Math.random() * 5.4,
-        z: (Math.random() - 0.5) * 7.5,
-        speed: 0.25 + Math.random() * 0.25,
-      });
+      const mesh = new THREE.Sprite(mat);
+      this.group.add(mesh);
+      this.steamParticles.push({ mesh, mat, isFace: i >= 10, life: Math.random(), speed: 0.26 + Math.random() * 0.25 });
     }
-
     this.removing = false;
     this.removeT = 0;
     this._onRemoved = null;
@@ -97,32 +148,30 @@ export class TowelTool {
 
   rebuildFaceTowel(face) {
     this.face = face;
-    if (!face || !face.ready) return;
-    const fGeo = new THREE.PlaneGeometry(8.6, 8.6, 40, 36);
-    const fPos = fGeo.attributes.position;
-    const tmp = new THREE.Vector3();
-    for (let i = 0; i < fPos.count; i++) {
-      const x = fPos.getX(i);
-      const y = fPos.getY(i) - 7.9; // covers x [-4.3, 4.3], y [-12.2, -3.6]
-      const fold = 0.06 * Math.sin(x * 1.4 + y * 0.9);
-      face.projectToFace(x, y, 0.44 + fold, tmp);
-      fPos.setXYZ(i, tmp.x, tmp.y, tmp.z);
-    }
-    fGeo.computeVertexNormals();
-    if (this.faceTowelMesh.geometry) this.faceTowelMesh.geometry.dispose();
-    this.faceTowelMesh.geometry = fGeo;
+    if (!face?.ready) return;
+    this.faceTowelMesh.geometry.dispose();
+    this.towelMesh.geometry.dispose();
+    this.faceTowelMesh.geometry = makeTowel(face);
+    this.towelMesh.geometry = makeTowel(null);
   }
 
   show() {
     this.group.visible = true;
     this.removing = false;
     this.removeT = 0;
-    this.towelMesh.position.set(0, 0, 0);
-    this.towelMesh.rotation.set(0, 0, 0);
-    this.towelMesh.scale.set(1, 1, 1);
-    this.faceTowelMesh.position.set(0, 0, 0);
-    this.faceTowelMesh.rotation.set(0, 0, 0);
-    this.faceTowelMesh.scale.set(1, 1, 1);
+    liftHem(this.towelMesh, false, 0);
+    liftHem(this.faceTowelMesh, true, 0);
+    for (const p of this.steamParticles) this._placeSteam(p);
+  }
+
+  _placeSteam(p) {
+    const mesh = p.isFace ? this.faceTowelMesh : this.towelMesh;
+    const { position } = mesh.geometry.attributes;
+    const index = Math.floor(position.count * (0.12 + 0.76 * Math.random()));
+    p.x = position.getX(index) * 0.72;
+    p.y = position.getY(index);
+    p.z = position.getZ(index);
+    p.mat.rotation = (Math.random() - 0.5) * 0.8;
   }
 
   startRemove(onDone) {
@@ -134,55 +183,31 @@ export class TowelTool {
 
   update(dt) {
     if (!this.group.visible) return;
-
     for (const p of this.steamParticles) {
       p.life += dt * p.speed;
-      if (p.life > 1) {
-        p.life = 0;
-        p.x = (Math.random() - 0.5) * (p.isFace ? 5.2 : 6.8);
-        p.y = -10.8 + Math.random() * 5.4;
-        p.z = (Math.random() - 0.5) * 7.5;
+      if (p.life >= 1) {
+        p.life -= 1;
+        this._placeSteam(p);
       }
-      if (p.isFace) {
-        const surf = this.face?.ready ? this.face.getFaceSurface(p.x, p.y) : null;
-        const baseZ = (surf ? surf.z : 7.5) + 0.55;
-        p.mesh.position.set(
-          p.x + Math.sin(p.life * 4) * 0.18,
-          p.y + p.life * 1.5,
-          baseZ + p.life * 1.9
-        );
-      } else {
-        const baseY = getScalpHeight(p.x, p.z) + 0.55;
-        p.mesh.position.set(
-          p.x + Math.sin(p.life * 4) * 0.22,
-          baseY + p.life * 2.5,
-          p.z + Math.cos(p.life * 3) * 0.2
-        );
-      }
-      const sc = 0.6 + p.life * 1.45;
-      p.mesh.scale.set(sc, sc * 0.7, sc);
-      p.mat.opacity = this.removing ? 0 : Math.sin(p.life * Math.PI) * 0.24;
+      const age = p.life;
+      p.mesh.position.set(
+        p.x + Math.sin(age * 4 + p.z) * 0.28,
+        p.y + (p.isFace ? 1.9 : 2.6) * age + 0.13,
+        p.z + (p.isFace ? 0.32 + age * 1.2 : 0.25 * Math.cos(age * 3))
+      );
+      p.mesh.scale.set(1.7 + age, 2.1 + age * 1.65, 1);
+      p.mat.opacity = Math.sin(age * Math.PI) * 0.22 * (1 - this.removeT);
     }
-
-    if (this.removing) {
-      this.removeT += dt * 1.85;
-      const t = Math.min(1, this.removeT);
-      const ease = t * t * (3 - 2 * t);
-      this.towelMesh.position.set(ease * 5.2, ease * 6.5, -ease * 2.5);
-      this.towelMesh.rotation.z = -ease * 0.45;
-      this.towelMesh.scale.setScalar(1 - ease * 0.25);
-
-      this.faceTowelMesh.position.set(-ease * 4.8, -ease * 3.2, ease * 5.2);
-      this.faceTowelMesh.rotation.y = -ease * 0.48;
-      this.faceTowelMesh.scale.setScalar(1 - ease * 0.25);
-
-      if (t >= 1) {
-        this.group.visible = false;
-        this.removing = false;
-        const cb = this._onRemoved;
-        this._onRemoved = null;
-        if (cb) cb();
-      }
+    if (!this.removing) return;
+    this.removeT = Math.min(1, this.removeT + dt * 1.55);
+    liftHem(this.towelMesh, false, this.removeT);
+    liftHem(this.faceTowelMesh, true, this.removeT);
+    if (this.removeT >= 1) {
+      this.group.visible = false;
+      this.removing = false;
+      const cb = this._onRemoved;
+      this._onRemoved = null;
+      if (cb) cb();
     }
   }
 }

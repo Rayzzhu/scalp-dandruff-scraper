@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three.module.min.js';
+import { ResidueBatch, createKeratinPlugGeo, cloneTool } from '../plugs.js';
 
 function createCottonTexture() {
   const c = document.createElement('canvas');
@@ -16,6 +17,22 @@ function createCottonTexture() {
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(3, 3);
   return tex;
+}
+
+function softPad(width, height, depth) {
+  const geo = new THREE.BoxGeometry(width, height, depth, 16, 4, 16);
+  const pos = geo.attributes.position;
+  const ext = new THREE.Vector3(width, height, depth).multiplyScalar(0.5).addScalar(-0.055);
+  const min = ext.clone().negate();
+  const v = new THREE.Vector3(), center = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    center.copy(v).clamp(min, ext);
+    v.sub(center).setLength(0.055).add(center);
+    pos.setXYZ(i, v.x, v.y + 0.008 * Math.sin(14 * v.z + 3 * v.x), v.z);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 export class TissueTool {
@@ -36,67 +53,54 @@ export class TissueTool {
     });
 
     // Folded soft cotton tissue pad
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.14, 1.32), padMat);
+    const pad = new THREE.Mesh(softPad(1.15, 0.14, 1.32), padMat);
     pad.position.set(0, 0.08, 0);
     pad.castShadow = true;
     this.model.add(pad);
 
-    const fold = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.12, 1.18), padMat);
+    const fold = new THREE.Mesh(softPad(1.06, 0.12, 1.18), padMat);
     fold.position.set(0.04, 0.21, 0.06);
     fold.rotation.y = 0.08;
     fold.castShadow = true;
     this.model.add(fold);
 
-    this.residueGroup = new THREE.Group();
-    this.model.add(this.residueGroup);
-    this.collected = [];
-    this._blobGeo = new THREE.CapsuleGeometry(0.02, 0.06, 4, 6);
-    this._clothTex = tex;
+    this.residue = new ResidueBatch(200, createKeratinPlugGeo(true),
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56 }));
+    this.model.add(this.residue.mesh);
+    this.collected = 0;
+    this.up = new THREE.Vector3(0, 1, 0);
   }
 
   addResidue(items) {
+    this.collected += items.length;
     for (const it of items) {
-      if (this.collected.length >= 200) {
-        this.collected.push({ ...it });
-        continue;
-      }
-      const mat = new THREE.MeshStandardMaterial({
-        color: it.colorHex || 0xf3e4b2,
-        roughness: 0.45,
-      });
-      const m = new THREE.Mesh(this._blobGeo, mat);
-      m.position.set((Math.random() - 0.5) * 0.85, 0.01, (Math.random() - 0.5) * 0.95);
-      m.rotation.set(Math.PI / 2, Math.random() * 6, 0);
-      const s = it.kind === 'pimple' ? 1.25 : 0.85;
-      m.scale.setScalar(s);
-      this.residueGroup.add(m);
-      this.collected.push({ ...it, mesh: m });
+      const m = this.residue.pose;
+      m.position.set((Math.random() - 0.5) * 0.82, -0.008, (Math.random() - 0.5) * 0.92);
+      m.rotation.set(Math.PI / 2, 0.9 + Math.random() * 1.25, 0, 'YXZ');
+      const w = it.radiusScale || 1;
+      m.scale.set(w, 0.8 * (it.lenScale || 1), w);
+      this.residue.add(it.colorHex);
     }
   }
 
   getResidueCount() {
-    return this.collected.length;
+    return this.collected;
   }
 
   clearResidue() {
-    while (this.residueGroup.children.length > 0) {
-      const m = this.residueGroup.children[0];
-      this.residueGroup.remove(m);
-      m.material?.dispose();
-    }
-    this.collected = [];
+    this.residue.mesh.count = 0;
+    this.collected = 0;
   }
 
   createInspectClone() {
-    // Flip tissue pad slightly so the wiped underside facing camera showcases collected residue!
-    const clone = this.model.clone();
-    clone.rotation.x = Math.PI * 0.82;
+    const clone = cloneTool(this.model);
+    clone.rotation.x = -1.58;
     return clone;
   }
 
   setAt(pos, normal, pressed) {
     this.group.position.copy(pos).addScaledVector(normal, pressed ? 0.01 : 0.22);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-    this.group.quaternion.copy(q);
+    this.group.quaternion.setFromUnitVectors(this.up, normal);
+    this.model.scale.y = pressed ? 0.70 : 1;
   }
 }

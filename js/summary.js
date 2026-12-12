@@ -61,36 +61,72 @@ export function refreshSummaryZoneImages(state) {
 
   const beforeEl = document.getElementById('sum-before-img');
   const afterEl = document.getElementById('sum-after-img');
-  if (beforeSrc && beforeEl) beforeEl.src = beforeSrc;
-  if (afterSrc && afterEl) afterEl.src = afterSrc;
+  if (beforeSrc) beforeEl.src = beforeSrc;
+  else beforeEl.removeAttribute('src');
+  if (afterSrc) afterEl.src = afterSrc;
+  else afterEl.removeAttribute('src');
+  beforeEl.alt = t(state.lang, 'before');
+  afterEl.alt = t(state.lang, 'after');
+  const slider = document.getElementById('sum-split');
+  const frame = document.getElementById('sum-compare');
+  slider.oninput = () => {
+    frame.style.setProperty('--split', slider.value + '%');
+    frame.querySelector('.ba-before').hidden = slider.valueAsNumber < 24;
+    frame.querySelector('.ba-after').hidden = slider.valueAsNumber > 76;
+    slider.setAttribute('aria-valuetext', beforeEl.alt + ' ' + slider.value + '%, ' + afterEl.alt + ' ' + (100 - slider.valueAsNumber) + '%');
+  };
+  slider.value = 50;
+  slider.oninput();
 
   document.querySelectorAll('#sum-zone-switch .choice-chip').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.sumZone === zone);
+    btn.setAttribute('aria-pressed', String(btn.dataset.sumZone === zone));
   });
 }
 
 export function populateSummary(state, remainingTotal) {
   const lang = state.lang;
+  document.getElementById('summary-screen').scrollTop = 0;
+  document.getElementById('sum-details').open = false;
   document.getElementById('sum-client').textContent = getClientLabel(lang, state.presetId);
   document.getElementById('sum-total-out').textContent = String(state.stats.removedTotal);
 
   refreshSummaryZoneImages(state);
 
   const trophyEl = document.getElementById('sum-trophy-img');
-  const fallbackImg = state.snapshots.summaryZone === 'scalp'
-    ? state.snapshots.afterScalp
-    : state.snapshots.afterFace;
+  trophyEl.closest('.summary-main').classList.toggle('no-trophy', !state.snapshots.trophy);
+  trophyEl.closest('.trophy-box').classList.toggle('hidden', !state.snapshots.trophy);
   if (state.snapshots.trophy) {
     trophyEl.src = state.snapshots.trophy;
-  } else if (fallbackImg) {
-    trophyEl.src = fallbackImg;
+    trophyEl.alt = state.snapshots.trophyLabel || t(lang, 'trophyLabel');
+    document.getElementById('sum-trophy-label').textContent = trophyEl.alt;
+  } else {
+    trophyEl.removeAttribute('src');
   }
-  document.getElementById('sum-trophy-label').textContent =
-    state.snapshots.trophyLabel || t(lang, 'trophyLabel');
+
+  const zones = document.getElementById('sum-zones');
+  zones.textContent = '';
+  for (const zone of ['face', 'scalp']) {
+    const row = document.createElement('div');
+    const label = document.createElement('p');
+    const count = document.createElement('strong');
+    const meter = document.createElement('meter');
+    const name = t(lang, zone === 'face' ? 'zoneFaceShort' : 'zoneScalpShort');
+    const removed = state.stats[zone + 'Removed'];
+    const initial = state.stats[zone + 'Initial'];
+    label.textContent = name;
+    count.textContent = removed + ' / ' + initial;
+    label.appendChild(count);
+    meter.setAttribute('aria-label', name);
+    meter.max = Math.max(1, initial);
+    meter.value = removed;
+    row.append(label, meter);
+    zones.appendChild(row);
+  }
 
   const list = document.getElementById('sum-stats-list');
   list.innerHTML = '';
-  for (const [label, val] of buildSummaryRows(state, remainingTotal)) {
+  for (const [label, val] of buildSummaryRows(state, remainingTotal).slice(2)) {
     const row = document.createElement('div');
     row.className = 'stat-row';
     const dt = document.createElement('dt');
@@ -116,7 +152,7 @@ export async function downloadSummaryImage(state, remainingTotal) {
   const lang = state.lang;
   const rows = buildSummaryRows(state, remainingTotal);
   const W = 960;
-  const H = Math.max(1220, 720 + rows.length * 36 + 70);
+  const H = Math.max(1100, 732 + rows.length * 37);
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
@@ -134,13 +170,13 @@ export async function downloadSummaryImage(state, remainingTotal) {
   // Header
   ctx.fillStyle = '#2A2521';
   ctx.font = '500 30px "Noto Sans SC", "Zen Kaku Gothic New", sans-serif';
-  ctx.fillText(t(lang, 'title'), 76, 106);
+  ctx.fillText(t(lang, 'title'), 76, 106, 450);
 
   ctx.fillStyle = 'rgba(42,37,33,0.68)';
   ctx.font = '400 19px "Noto Sans SC", "Zen Kaku Gothic New", sans-serif';
   const clientText = getClientLabel(lang, state.presetId);
-  const cw = ctx.measureText(clientText).width;
-  ctx.fillText(clientText, W - 76 - cw, 106);
+  const cw = Math.min(ctx.measureText(clientText).width, 332);
+  ctx.fillText(clientText, W - 76 - cw, 106, 332);
 
   ctx.strokeStyle = 'rgba(42,37,33,0.16)';
   ctx.beginPath();
@@ -155,7 +191,7 @@ export async function downloadSummaryImage(state, remainingTotal) {
   const [bImg, aImg, tImg] = await Promise.all([
     loadImg(beforeSrc),
     loadImg(afterSrc),
-    loadImg(state.snapshots.trophy || afterSrc),
+    loadImg(state.snapshots.trophy),
   ]);
 
   const drawCropped = (img, x, y, w, h) => {
@@ -187,18 +223,21 @@ export async function downloadSummaryImage(state, remainingTotal) {
 
   ctx.fillStyle = 'rgba(42,37,33,0.72)';
   ctx.font = '400 18px "Noto Sans SC", sans-serif';
-  ctx.fillText(t(lang, 'before'), 76, 468);
-  ctx.fillText(t(lang, 'after'), 492, 468);
+  const zoneLabel = t(lang, zone === 'face' ? 'zoneFaceShort' : 'zoneScalpShort');
+  ctx.fillText(zoneLabel + ' · ' + t(lang, 'before'), 76, 468);
+  ctx.fillText(zoneLabel + ' · ' + t(lang, 'after'), 492, 468);
 
   // Trophy left, hero stats right
-  drawCropped(tImg, 76, 506, 380, 380);
+  // If no tool was inspected, feature the full final view instead of an empty cloth.
+  drawCropped(tImg || aImg, 76, 506, 380, tImg ? 380 : 285);
   ctx.fillStyle = 'rgba(42,37,33,0.68)';
   ctx.font = '400 17px "Noto Sans SC", sans-serif';
-  ctx.fillText(state.snapshots.trophyLabel || t(lang, 'trophyLabel'), 76, 914);
+  const caption = tImg ? state.snapshots.trophyLabel || t(lang, 'trophyLabel') : zoneLabel + ' · ' + t(lang, 'after');
+  ctx.fillText(caption, 76, tImg ? 914 : 820, 380);
 
   ctx.fillStyle = 'rgba(42,37,33,0.68)';
   ctx.font = '400 18px "Noto Sans SC", sans-serif';
-  ctx.fillText(t(lang, 'allRemoved'), 492, 532);
+  ctx.fillText(t(lang, 'allRemoved'), 492, 532, 392);
 
   ctx.fillStyle = '#2A2521';
   ctx.font = '300 78px "Noto Sans SC", sans-serif';
@@ -208,47 +247,48 @@ export async function downloadSummaryImage(state, remainingTotal) {
   ctx.font = '400 17px "Noto Sans SC", sans-serif';
   for (const [label, val] of rows) {
     ctx.fillStyle = 'rgba(42,37,33,0.68)';
-    ctx.fillText(label, 492, ry);
+    ctx.fillText(label, 492, ry, 185);
     ctx.fillStyle = '#2A2521';
-    const vw = ctx.measureText(val).width;
-    ctx.fillText(val, W - 76 - vw, ry);
+    const vw = Math.min(ctx.measureText(val).width, 190);
+    ctx.fillText(val, W - 76 - vw, ry, 190);
 
     ctx.strokeStyle = 'rgba(42,37,33,0.12)';
     ctx.beginPath();
     ctx.moveTo(492, ry + 10);
     ctx.lineTo(W - 76, ry + 10);
     ctx.stroke();
-    ry += 35;
+    ry += 37;
+  }
+
+  const isTouchDevice = (navigator.maxTouchPoints || 0) > 0 || window.innerWidth < 768;
+
+  // Always provide a long-pressable local copy. Sharing is a separate,
+  // explicit tap with a fresh user activation on iOS and Android.
+  if (isTouchDevice) {
+    const modal = document.getElementById('save-preview-modal');
+    const img = document.getElementById('save-preview-img');
+    const share = document.getElementById('btn-share-card');
+    img.src = c.toDataURL('image/png');
+    img.alt = t(lang, 'saveImage');
+    share.classList.add('hidden');
+    share.onclick = null;
+    modal.classList.remove('hidden');
+    if (navigator.share && navigator.canShare && window.File) {
+      const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
+      if (!blob || modal.classList.contains('hidden')) return;
+      const file = new File([blob], `head-spa-${Date.now()}.png`, { type: 'image/png' });
+      const files = [file];
+      try {
+        if (navigator.canShare({ files })) {
+          share.onclick = () => navigator.share({ files, title: t(lang, 'title') }).catch(() => {});
+          share.classList.remove('hidden');
+        }
+      } catch { /* The local image remains available in restricted WebViews. */ }
+    }
+    return;
   }
 
   const url = c.toDataURL('image/png');
-  const isTouchDevice = (navigator.maxTouchPoints || 0) > 0 || window.innerWidth < 768;
-
-  if (isTouchDevice && navigator.share && navigator.canShare) {
-    try {
-      const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
-      if (blob) {
-        const file = new File([blob], `head-spa-${Date.now()}.png`, { type: 'image/png' });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({ files: [file], title: t(lang, 'title') });
-          return;
-        }
-      }
-    } catch {
-      // Fall back to long-press modal if share was dismissed or unsupported
-    }
-  }
-
-  if (isTouchDevice) {
-    const imgEl = document.getElementById('save-preview-img');
-    const modal = document.getElementById('save-preview-modal');
-    if (imgEl && modal) {
-      imgEl.src = url;
-      modal.classList.remove('hidden');
-      return;
-    }
-  }
-
   const a = document.createElement('a');
   a.href = url;
   a.download = `head-spa-${Date.now()}.png`;

@@ -42,28 +42,38 @@ export class BrushTool {
     this.model.add(handle);
 
     // Multi-ring fanned dark bristles
+    this.brushHead = new THREE.Group();
+    this.model.add(this.brushHead);
     const coreBristles = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.52, 0.50, 20), bristleMat);
     coreBristles.position.set(0, 0.26, 0);
     coreBristles.scale.set(1.0, 1.0, 1.4);
-    this.model.add(coreBristles);
+    this.brushHead.add(coreBristles);
 
-    const tuftGeo = new THREE.ConeGeometry(0.055, 0.46, 7);
-    tuftGeo.rotateX(Math.PI);
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      const tuft = new THREE.Mesh(tuftGeo, bristleMat);
-      tuft.position.set(Math.cos(a) * 0.42, 0.25, Math.sin(a) * 0.62);
-      tuft.rotation.z = -Math.cos(a) * 0.12;
-      tuft.rotation.x = Math.sin(a) * 0.12;
-      this.model.add(tuft);
+    const tuftGeo = new THREE.CylinderGeometry(0.045, 0.032, 0.48, 6);
+    const tufts = new THREE.InstancedMesh(tuftGeo, bristleMat, 72);
+    const tuft = new THREE.Object3D();
+    for (let i = 0; i < tufts.count; i++) {
+      const a = i * Math.PI * 2 / tufts.count;
+      const x = Math.cos(a), z = Math.sin(a);
+      tuft.position.set(x * 0.49, 0.255, z * 0.69);
+      tuft.rotation.set(-z * 0.31, 0, x * 0.29);
+      tuft.scale.y = 0.94 + Math.random() * 0.14;
+      tuft.updateMatrix();
+      tufts.setMatrixAt(i, tuft.matrix);
+      tufts.setColorAt(i, new THREE.Color().setScalar(0.86 + Math.random() * 1.8));
     }
-
-    this.model.rotation.x = -0.22;
+    this.brushHead.add(tufts);
+    this.up = new THREE.Vector3(0, 1, 0);
+    this.pressure = 0;
+    this.model.rotation.set(-0.17, -0.54, 0.09);
   }
 
-  setAt(pos, normal, pressed) {
-    this.group.position.copy(pos).addScaledVector(normal, pressed ? 0.03 : 0.26);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-    this.group.quaternion.copy(q);
+  setAt(pos, normal, pressed, dt) {
+    this.pressure = THREE.MathUtils.damp(this.pressure, pressed ? 1 : 0, 18, dt);
+    const spread = this.pressure * 0.1;
+    this.brushHead.scale.set(1 + spread, 1 - spread, 1 + spread);
+    this.brushHead.position.y = spread * 0.46;
+    this.group.position.copy(pos).addScaledVector(normal, 0.24 - this.pressure * 0.20);
+    this.group.quaternion.setFromUnitVectors(this.up, normal);
   }
 }

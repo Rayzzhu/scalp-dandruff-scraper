@@ -1,103 +1,139 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { FACE_AMOUNT_COUNTS } from './state.js';
 
-function createKeratinPlugGeo() {
-  // Micro keratin plug profile along Y: bulbous buried waxy root -> neck -> flush oxidized cap
-  const pts = [
-    new THREE.Vector2(0.002, -0.165),
-    new THREE.Vector2(0.032, -0.135),
-    new THREE.Vector2(0.038, -0.090),
-    new THREE.Vector2(0.029, -0.045),
-    new THREE.Vector2(0.022, -0.008),
-    new THREE.Vector2(0.023, 0.007),
-    new THREE.Vector2(0.015, 0.017),
-    new THREE.Vector2(0.001, 0.020),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 9);
+const UP = new THREE.Vector3(0, 1, 0);
+const WHITE = new THREE.Color(0xffffff);
+const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
+const { clamp, smoothstep, lerp } = THREE.MathUtils;
+
+function profileGeometry(profile, segments = 10) {
+  const points = profile.map(([radius, height]) => new THREE.Vector2(radius, height));
+  const geo = new THREE.LatheGeometry(points, segments);
+  const colors = profile.map(([, , rgb]) => new THREE.Color(rgb));
   const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
+  const channels = profile[0].length === 4 ? 4 : 3;
+  const data = new THREE.BufferAttribute(new Float32Array(pos.count * channels), channels);
   for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    // Darker oxidized crown above pore (-0.004..+0.020), warm creamy-amber root below
-    const tipT = THREE.MathUtils.clamp((y + 0.006) / 0.022, 0, 1);
-    colors[i * 3] = THREE.MathUtils.lerp(0.98, 0.34, tipT);
-    colors[i * 3 + 1] = THREE.MathUtils.lerp(0.89, 0.25, tipT);
-    colors[i * 3 + 2] = THREE.MathUtils.lerp(0.62, 0.16, tipT);
+    const c = colors[i % colors.length];
+    const a = Math.atan2(pos.getZ(i), pos.getX(i));
+    const r = 1 + 0.052 * Math.sin(3 * a) + 0.036 * Math.cos(5 * a);
+    pos.setX(i, pos.getX(i) * r);
+    pos.setZ(i, pos.getZ(i) * r * 0.89);
+    data.setXYZ(i, c.r, c.g, c.b);
+    if (channels === 4) data.setW(i, profile[i % colors.length][3]);
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('color', data);
   geo.computeVertexNormals();
   return geo;
+}
+
+// Only the low, matte crown breaks the surface. The waxy neck emerges under pressure.
+export function createKeratinPlugGeo(pale = false) {
+  return profileGeometry([
+    [0.000, -0.166, 0xfff6df],
+    [0.023, -0.143, 0xffedc0],
+    [0.035, -0.107, 0xf7d88d],
+    [0.024, -0.063, 0xf6ce86],
+    [0.020, -0.034, pale ? 0xffecb8 : 0xd0a05e],
+    [0.027, -0.014, pale ? 0xdcb281 : 0xab7b53],
+    [0.028, -0.002, pale ? 0xc69c76 : 0x765239],
+    [0.023,  0.004, pale ? 0xccab85 : 0x7c5941],
+    [0.012,  0.006, pale ? 0xdbc19e : 0x896348],
+    [0.000,  0.007, pale ? 0xe4caac : 0x90664a],
+  ], 9);
+}
+
+function makeInstances(geo, material, capacity) {
+  const mesh = new THREE.InstancedMesh(geo, material, capacity);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  return mesh;
+}
+
+// Keep residue on a tool in a single draw call. Count all catches even if the display fills.
+export class ResidueBatch {
+  constructor(capacity, geometry, material) {
+    this.mesh = makeInstances(geometry, material, capacity);
+    this.pose = new THREE.Object3D();
+    this.tint = new THREE.Color();
+  }
+
+  add(color) {
+    const m = this.mesh;
+    if (m.count >= m.instanceMatrix.count) return;
+    this.pose.updateMatrix();
+    m.setMatrixAt(m.count, this.pose.matrix);
+    m.setColorAt(m.count++, this.tint.set(color));
+    m.instanceMatrix.needsUpdate = m.instanceColor.needsUpdate = true;
+    m.boundingBox = m.boundingSphere = null;
+  }
+}
+
+export function cloneTool(model) {
+  const clone = model.clone();
+  // Clones share geometry/materials with the tool but own their instance buffers.
+  clone.userData.dispose = () => clone.traverse((n) => {
+    if (n.isInstancedMesh) n.dispose();
+  });
+  return clone;
+}
+
+function record(it) {
+  return {
+    kind: it.kind, sizeMm: it.sizeMm, intact: it.intact, colorHex: it.colorHex,
+    lenScale: it.lenScale, radiusScale: it.radiusScale,
+  };
+}
+
+function distanceSq(a, b) {
+  return (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2;
 }
 
 export class PlugSystem {
   constructor(face) {
     this.face = face;
     this.group = new THREE.Group();
-    this.pimplesGroup = new THREE.Group();
-    this.looseGroup = new THREE.Group();
-    this.burstGroup = new THREE.Group();
-    this.group.add(this.pimplesGroup, this.looseGroup, this.burstGroup);
-
-    this.plugGeo = createKeratinPlugGeo();
-    this.plugMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.44,
-      metalness: 0.0,
-      clearcoat: 0.2,
+    this.darkGeo = createKeratinPlugGeo();
+    this.paleGeo = createKeratinPlugGeo(true);
+    this.plugMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.70 });
+    this.domeGeo = profileGeometry([
+      [0.128, -0.004, 0xe3a790, 0], [0.100, 0.005, 0xd7937e, 0.14],
+      [0.072, 0.015, 0xd77c69, 0.50], [0.050, 0.028, 0xd17662, 0.84],
+      [0.028, 0.036, 0xe5aa84, 0.96], [0.022, 0.042, 0xf6dda2, 1],
+      [0.010, 0.046, 0xfff4d9, 1], [0.000, 0.047, 0xfff2d1, 1],
+    ], 14);
+    this.domeMat = new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.57, transparent: true, depthWrite: false,
     });
-    this.plugMesh = null;
-
-    // Subtle low-profile dermatological papule/pustule geometries (no giant glossy balls!)
-    this.domeGeo = new THREE.SphereGeometry(0.075, 12, 9, 0, Math.PI * 2, 0, Math.PI * 0.5);
-    this.pusGeo = new THREE.SphereGeometry(0.026, 9, 7);
-    this.looseGeo = new THREE.CapsuleGeometry(0.022, 0.072, 4, 7);
-    this.burstGeo = new THREE.SphereGeometry(0.013, 6, 5);
-
+    // The lip recedes into the tiny, persistent pore painted into the skin texture.
+    this.rimGeo = profileGeometry([
+      [0.060, -0.005, 0xd69677], [0.049, 0.006, 0xe3a182],
+      [0.036, 0.010, 0xf9c5a0], [0.030, 0.009, 0x995946],
+      [0.020, 0.005, 0x603327], [0.000, 0.004, 0x42221b],
+    ]);
+    this.strandGeo = new THREE.CylinderGeometry(0.008, 0.015, 1, 6);
+    this.strandMat = new THREE.MeshStandardMaterial({ color: 0xffdfa1, roughness: 0.34 });
     this.plugs = [];
     this.pimples = [];
     this.looseItems = [];
-    this.burstParticles = [];
-
+    this.active = new Set();
     this._dummy = new THREE.Object3D();
-    this._up = new THREE.Vector3(0, 1, 0);
-    this._q = new THREE.Quaternion();
+    this._dir = new THREE.Vector3();
   }
 
   clear() {
-    if (this.plugMesh) {
-      this.group.remove(this.plugMesh);
-      this.plugMesh.dispose();
-      this.plugMesh = null;
-    }
-    while (this.pimplesGroup.children.length > 0) {
-      const m = this.pimplesGroup.children[0];
-      this.pimplesGroup.remove(m);
-      if (m.userData.domeMat) m.userData.domeMat.dispose();
-      if (m.userData.pusMat) m.userData.pusMat.dispose();
-    }
-    while (this.looseGroup.children.length > 0) {
-      const m = this.looseGroup.children[0];
-      this.looseGroup.remove(m);
-      m.material?.dispose();
-    }
-    while (this.burstGroup.children.length > 0) {
-      const m = this.burstGroup.children[0];
-      this.burstGroup.remove(m);
-      m.material?.dispose();
-    }
-
-    this.plugs = [];
-    this.pimples = [];
-    this.looseItems = [];
-    this.burstParticles = [];
+    for (const m of this.group.children) m.dispose();
+    this.group.clear();
+    this.plugs.length = this.pimples.length = this.looseItems.length = 0;
+    this.active.clear();
   }
 
   _isForbiddenZone(x, y, normal) {
     // Skip eye sockets, nostrils underside, closed lips, eyebrows, outer jawline/edges
     if (Math.abs(x) > 0.85 && Math.abs(x) < 2.95 && y > -7.35 && y < -4.95) return true;
     if (Math.abs(x) < 1.85 && y > -12.65 && y < -10.45) return true;
-    if (Math.abs(x) < 1.15 && y > -9.9 && y < -8.7 && normal && normal.y < -0.48) return true;
+    if (Math.abs(x + 0.06) < 1.12 && y > -9.5 && y < -8.78) return true;
     if (y > -2.3 || y < -14.1 || Math.abs(x) > 3.65) return true;
     if (!normal || normal.z < 0.22) return true;
     return false;
@@ -106,7 +142,7 @@ export class PlugSystem {
   _samplePlugPos(kind, existing) {
     if (!this.face.ready) return null;
 
-    for (let tries = 0; tries < 32; tries++) {
+    for (let tries = 0; tries < 40; tries++) {
       let x;
       let y;
       if (kind === 'blackhead' || kind === 'deepPlug') {
@@ -162,11 +198,14 @@ export class PlugSystem {
       if (!hit || this._isForbiddenZone(hit.point.x, hit.point.y, hit.normal)) continue;
       if (kind === 'pimple' && hit.normal.z < 0.35) continue;
 
-      const minD = kind === 'pimple' ? 0.58 : kind === 'deepPlug' ? 0.22 : 0.125;
+      // Compare the entire local neighbourhood, including targets of other kinds.
+      const minD = kind === 'pimple' ? 0.51
+        : this.spacing * (kind === 'deepPlug' ? 0.19 : kind === 'filament' ? 0.098 : 0.134);
       let clear = true;
-      for (let i = existing.length - 1; i >= Math.max(0, existing.length - 54); i--) {
+      for (let i = existing.length - 1; i >= 0; i--) {
         const o = existing[i];
-        if (Math.hypot(hit.point.x - o.x, hit.point.y - o.y) < minD) {
+        const gap = o.kind === 'pimple' && kind !== 'pimple' ? 0.17 : minD;
+        if (Math.abs(o.x - x) < gap && distanceSq(hit.point, o) < gap * gap) {
           clear = false;
           break;
         }
@@ -179,409 +218,229 @@ export class PlugSystem {
   generate(preset, amountId, settings) {
     this.clear();
     if (!this.face.ready) return 0;
+    const mult = settings.amountMultiplier * (settings.quality === 'light' ? 0.72 : 1);
+    const total = Math.max(80, Math.round((FACE_AMOUNT_COUNTS[amountId] || 320) * mult));
+    this.spacing = clamp(Math.sqrt(420 / total), 0.73, 1);
+    const pimples = clamp(Math.round(14 * (preset.pimpleRatio ?? 0.15) / 0.16 * settings.amountMultiplier), 6, 22);
+    const plugs = total - pimples;
+    const deep = Math.max(8, Math.round(plugs * (0.08 + settings.flakeSize * 0.05)));
+    const dark = deep + Math.round(plugs * (preset.blackheadRatio ?? 0.48));
+    this.plugMesh = makeInstances(this.darkGeo, this.plugMat, dark);
+    this.paleMesh = makeInstances(this.paleGeo, this.plugMat, total - dark);
+    this.domes = makeInstances(this.domeGeo, this.domeMat, pimples);
+    this.rims = makeInstances(this.rimGeo, this.plugMat, total);
+    this.strands = makeInstances(this.strandGeo, this.strandMat, total);
+    this.group.add(this.plugMesh, this.paleMesh, this.domes, this.rims, this.strands);
+    const placed = [];
+    for (let i = 0; i < total; i++) {
+      const n = i - pimples;
+      const kind = n < 0 ? 'pimple' : n < deep ? 'deepPlug' : n < dark ? 'blackhead' : 'filament';
+      const hit = this._samplePlugPos(kind, placed);
+      if (!hit) continue;
 
-    const baseTotal = FACE_AMOUNT_COUNTS[amountId] || 320;
-    const mult = settings.amountMultiplier * (settings.quality === 'light' ? 0.72 : 1.0);
-    const total = Math.max(80, Math.round(baseTotal * mult));
-
-    const pimpleTarget = Math.max(6, Math.min(22, Math.round(14 * (preset.pimpleRatio ?? 0.15) / 0.16 * settings.amountMultiplier)));
-    const plugTarget = Math.max(64, total - pimpleTarget);
-    const deepCount = Math.max(8, Math.round(plugTarget * (0.08 + (settings.flakeSize || 0.5) * 0.05)));
-    const bhCount = Math.max(24, Math.round(plugTarget * (preset.blackheadRatio ?? 0.48)));
-    const filamentCount = Math.max(16, plugTarget - deepCount - bhCount);
-
-    const plugEntries = [];
-    const pushPlug = (kind) => {
-      const hit = this._samplePlugPos(kind, plugEntries);
-      if (!hit) return;
-
+      const inflamed = kind === 'pimple';
       const isDeep = kind === 'deepPlug';
-      const isBh = kind === 'blackhead';
-      const radiusScale = isDeep
-        ? 0.92 + Math.random() * 0.42
-        : isBh
-          ? 0.68 + Math.random() * 0.38
-          : 0.48 + Math.random() * 0.28;
-      const lenScale = isDeep
-        ? 1.15 + Math.random() * 0.52
-        : isBh
-          ? 0.80 + Math.random() * 0.40
-          : 0.60 + Math.random() * 0.26;
-
-      // Natural hanakakusen palette: golden-yellow, mustard-tan, olive-brown, dark brown
-      const darkness = preset.plugDarkness ?? 0.65;
-      const col = new THREE.Color();
-      const toneRoll = Math.random();
-      if (toneRoll < 0.28 * darkness) {
-        // Oxidized darker brown/olive plug
-        col.setRGB(0.68 + Math.random() * 0.12, 0.56 + Math.random() * 0.10, 0.40 + Math.random() * 0.08);
-      } else if (isBh || isDeep) {
-        // Warm golden-amber / mustard-tan keratin plug
-        col.setRGB(0.95 + Math.random() * 0.06, 0.84 + Math.random() * 0.09, 0.54 + Math.random() * 0.14);
+      const pale = kind === 'filament';
+      const radius = inflamed ? 0.8 + Math.random() * 0.45
+        : isDeep ? 1.02 + Math.random() * 0.38
+        : pale ? 0.55 + Math.random() * 0.25 : 0.72 + Math.random() * 0.38;
+      const length = inflamed ? radius : isDeep ? 1.15 + Math.random() * 0.52
+        : pale ? 0.60 + Math.random() * 0.26 : 0.8 + Math.random() * 0.4;
+      const a = Math.random() * Math.PI * 2;
+      const tangent = new THREE.Vector3(Math.cos(a), Math.sin(a), 0).projectOnPlane(hit.normal).normalize();
+      const mesh = pale || inflamed ? this.paleMesh : this.plugMesh;
+      const it = {
+        ...hit.point, normal: hit.normal, tangent, u: hit.uv.x, v: hit.uv.y,
+        kind, radiusScale: radius, lenScale: length, extrude: 0, shown: 0,
+        adhesion: isDeep ? 0.78 + settings.hardness * 0.32 : pale ? 0.34 : 0.52 + settings.hardness * 0.25,
+        requiredPull: 0.30 + length * 0.17,
+        sizeMm: Number((length * (inflamed ? 1.95 : isDeep ? 2.45 : pale ? 0.92 : 1.55)).toFixed(1)),
+        colorHex: inflamed ? 0xffefd2 : pale ? 0xffedc2 : isDeep ? 0xeac17a : 0xf6d690,
+        removed: false, intact: true, snapped: false,
+        mesh, slot: mesh.count++,
+      };
+      placed.push(it);
+      const shade = pale || inflamed ? 0.83 + Math.random() * 0.17
+        : isDeep ? 0.24 + Math.random() * 0.17
+        : 1 - (preset.plugDarkness ?? 0.65) * (0.08 + 0.48 * Math.random());
+      mesh.setColorAt(it.slot, new THREE.Color().setScalar(shade));
+      if (inflamed) {
+        it.index = this.domes.count++;
+        this.pimples.push(it);
+        this._drawDome(it, 1);
+        this.face.addPimpleHaloUV(it.u, it.v, 0.010 * radius, 0.74);
+        mesh.setMatrixAt(it.slot, HIDDEN);
       } else {
-        // Pale creamy filament
-        col.setRGB(0.99, 0.94, 0.76);
+        it.index = this.plugs.length;
+        this.plugs.push(it);
+        this.face.addPoreRimUV(it.u, it.v, 1.5 * radius);
+        this._drawPlug(it, 0);
       }
-
-      const sizeMm = Number((lenScale * (isDeep ? 2.45 : isBh ? 1.55 : 0.92)).toFixed(1));
-      this.face.addPoreRimUV(hit.uv.x, hit.uv.y, 1.4 * radiusScale);
-
-      plugEntries.push({
-        index: plugEntries.length,
-        kind,
-        x: hit.point.x,
-        y: hit.point.y,
-        z: hit.point.z,
-        u: hit.uv.x,
-        v: hit.uv.y,
-        normal: hit.normal,
-        radiusScale,
-        lenScale,
-        extrude: 0,
-        adhesion: isDeep ? 0.78 + settings.hardness * 0.32 : isBh ? 0.52 + settings.hardness * 0.25 : 0.34,
-        requiredPull: 0.22 + lenScale * 0.14,
-        sizeMm,
-        colorHex: isBh || isDeep ? 0xead08c : 0xf4e8be,
-        instanceColor: col,
-        removed: false,
-        intact: true,
-        snapped: false,
-      });
-    };
-
-    for (let i = 0; i < deepCount; i++) pushPlug('deepPlug');
-    for (let i = 0; i < bhCount; i++) pushPlug('blackhead');
-    for (let i = 0; i < filamentCount; i++) pushPlug('filament');
-
-    this.plugs = plugEntries;
-    if (plugEntries.length > 0) {
-      this.plugMesh = new THREE.InstancedMesh(this.plugGeo, this.plugMat, plugEntries.length);
-      this.plugMesh.castShadow = false;
-      this.plugMesh.receiveShadow = true;
-
-      for (let i = 0; i < plugEntries.length; i++) {
-        const it = plugEntries[i];
-        this._updatePlugMatrix(it);
-        this.plugMesh.setColorAt(i, it.instanceColor);
-      }
-      this.plugMesh.instanceMatrix.needsUpdate = true;
-      if (this.plugMesh.instanceColor) this.plugMesh.instanceColor.needsUpdate = true;
-      this.group.add(this.plugMesh);
     }
-
-    // Subtle skin-blended inflammatory pimples with tiny creamy whitehead tip
-    const pimpleCoords = [];
-    for (let i = 0; i < pimpleTarget; i++) {
-      const hit = this._samplePlugPos('pimple', pimpleCoords);
-      if (!hit) break;
-      pimpleCoords.push({ x: hit.point.x, y: hit.point.y });
-
-      const scale = 0.72 + Math.random() * 0.42;
-      const ripe = Math.random() > 0.15;
-      const sizeMm = Number((scale * 1.95).toFixed(1));
-
-      const domeMat = new THREE.MeshPhysicalMaterial({
-        color: ripe ? 0xbd7363 : 0xb87a6c,
-        roughness: 0.62,
-        clearcoat: 0.10,
-      });
-      const pusMat = new THREE.MeshPhysicalMaterial({
-        color: 0xf4ecd0,
-        roughness: 0.34,
-        clearcoat: 0.25,
-      });
-
-      const root = new THREE.Group();
-      root.position.copy(hit.point).addScaledVector(hit.normal, -0.018);
-      this._q.setFromUnitVectors(this._up, hit.normal);
-      root.quaternion.copy(this._q);
-      root.scale.set(scale, scale * 0.36, scale);
-
-      const dome = new THREE.Mesh(this.domeGeo, domeMat);
-      dome.receiveShadow = true;
-
-      const pus = new THREE.Mesh(this.pusGeo, pusMat);
-      pus.position.set(0, 0.054, 0);
-      pus.scale.set(ripe ? 1.0 : 0.65, ripe ? 0.85 : 0.5, ripe ? 1.0 : 0.65);
-
-      root.add(dome, pus);
-      root.userData.domeMat = domeMat;
-      root.userData.pusMat = pusMat;
-      this.pimplesGroup.add(root);
-      this.face.addPimpleHaloUV(hit.uv.x, hit.uv.y, 0.015 * scale, 0.56);
-
-      this.pimples.push({
-        index: this.pimples.length,
-        kind: 'pimple',
-        x: hit.point.x,
-        y: hit.point.y,
-        z: hit.point.z,
-        u: hit.uv.x,
-        v: hit.uv.y,
-        normal: hit.normal,
-        scale,
-        sizeMm,
-        ripe,
-        pressure: 0,
-        popped: false,
-        deflating: false,
-        deflateT: 0,
-        group: root,
-        dome,
-        pus,
-      });
-    }
-
-    return this.getRemainingCount();
+    return placed.length;
   }
 
-  _updatePlugMatrix(it) {
-    if (!this.plugMesh) return;
-    if (it.removed) {
-      this._dummy.position.set(0, 0, -50);
-      this._dummy.scale.set(0, 0, 0);
-      this._dummy.updateMatrix();
-      this.plugMesh.setMatrixAt(it.index, this._dummy.matrix);
-      this.plugMesh.instanceMatrix.needsUpdate = true;
-      return;
-    }
+  _place(mesh, index, direction, width, height) {
+    const obj = this._dummy;
+    obj.quaternion.setFromUnitVectors(UP, direction);
+    obj.scale.set(width, height, width);
+    obj.updateMatrix();
+    mesh.setMatrixAt(index, obj.matrix);
+    mesh.instanceMatrix.needsUpdate = true;
+  }
 
-    const slide = it.extrude * 0.185 * it.lenScale;
-    this._q.setFromUnitVectors(this._up, it.normal);
-    this._dummy.position.set(it.x, it.y, it.z).addScaledVector(it.normal, slide);
-    this._dummy.quaternion.copy(this._q);
-    this._dummy.scale.set(it.radiusScale, it.lenScale, it.radiusScale);
-    this._dummy.updateMatrix();
-    this.plugMesh.setMatrixAt(it.index, this._dummy.matrix);
-    this.plugMesh.instanceMatrix.needsUpdate = true;
+  _drawDome(it, height) {
+    const r = it.radiusScale;
+    this._dummy.position.copy(it);
+    this._place(this.domes, it.index, it.normal, r * (1 + 0.13 * it.shown), r * height);
+  }
+
+  _drawPlug(it, amount) {
+    const axis = this._dir.copy(it.normal).addScaledVector(it.tangent, 0.52 * amount).normalize();
+    const stretch = 1 + 0.38 * amount;
+    this._dummy.position.copy(it).addScaledVector(axis, 0.162 * amount * stretch * it.lenScale);
+    if (amount > 0) {
+      it.tip ??= new THREE.Vector3();
+      it.tip.copy(this._dummy.position);
+    }
+    this._place(it.mesh, it.slot, axis, it.radiusScale / Math.sqrt(stretch), it.lenScale * stretch);
   }
 
   getRemainingCount() {
     let count = 0;
-    for (const p of this.plugs) if (!p.removed) count++;
-    for (const m of this.pimples) if (!m.popped) count++;
+    for (const it of this.plugs) if (!it.removed) count++;
+    for (const it of this.pimples) if (!it.removed) count++;
     return count;
   }
 
-  spawnLoosePlug(it) {
-    if (this.looseItems.length > 90) {
-      const old = this.looseItems.shift();
-      this.looseGroup.remove(old.mesh);
-      old.mesh.material?.dispose();
+  _release(it, mode, loose = false) {
+    it.removed = true;
+    it.age = 0;
+    it.mode = mode;
+    it.loose = loose;
+    it.mesh.setColorAt(it.slot, WHITE);
+    it.mesh.instanceColor.needsUpdate = true;
+    if (loose) this.looseItems.push(it);
+    if (it.kind === 'pimple') {
+      it.popped = true;
+      this.face.clearHaloUV(it.u, it.v, 0.012 * it.radiusScale);
+      this.face.addRednessAtUV(it.u, it.v, 0.009 * it.radiusScale, 0.32);
     }
-    const mat = new THREE.MeshStandardMaterial({
-      color: it.colorHex || 0xf3e4b2,
-      roughness: 0.42,
-    });
-    const m = new THREE.Mesh(this.looseGeo, mat);
-    const tang = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, 0).normalize();
-    m.position.set(it.x, it.y, it.z)
-      .addScaledVector(it.normal, 0.04)
-      .addScaledVector(tang, 0.045);
-    m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    const sc = it.kind === 'pimple' ? 1.05 : Math.max(0.58, (it.lenScale || 0.85) * 0.78);
-    m.scale.setScalar(sc);
-    this.looseGroup.add(m);
-    this.looseItems.push({
-      mesh: m,
-      x: it.x,
-      y: it.y,
-      kind: it.kind,
-      sizeMm: it.sizeMm || 1.2,
-      colorHex: it.colorHex || 0xf3e4b2,
-      removed: false,
-    });
-  }
-
-  _spawnBurst(it) {
-    for (let i = 0; i < 6; i++) {
-      if (this.burstParticles.length > 48) {
-        const old = this.burstParticles.shift();
-        this.burstGroup.remove(old.mesh);
-        old.mesh.material?.dispose();
-      }
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xfbf4dc,
-        transparent: true,
-        opacity: 0.85,
-      });
-      const m = new THREE.Mesh(this.burstGeo, mat);
-      m.position.set(it.x, it.y, it.z).addScaledVector(it.normal, 0.045);
-      const vel = it.normal.clone().multiplyScalar(0.85 + Math.random() * 0.85);
-      vel.x += (Math.random() - 0.5) * 0.95;
-      vel.y += (Math.random() - 0.5) * 0.95;
-      this.burstGroup.add(m);
-      this.burstParticles.push({ mesh: m, mat, vel, age: 0 });
-    }
+    this.face.addEmptyPoreUV(it.u, it.v, 2.1 * it.radiusScale);
+    this.active.add(it);
   }
 
   squeezeArea(point, radius, power, softness, mode = 'extractor', captureChance = 0.65) {
-    const r2 = radius * radius;
     const removed = [];
     const captured = [];
     let poppedPimples = 0;
-    const softBonus = 0.58 + softness * 0.82;
-
-    for (const it of this.plugs) {
-      if (it.removed) continue;
-      const dx = it.x - point.x;
-      const dy = it.y - point.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 > r2) continue;
-
-      const distFactor = 1.0 - Math.sqrt(d2) / radius;
-      const step = (0.36 + power * 0.42) * softBonus * (0.45 + 0.55 * distFactor) * (1.28 - it.adhesion * 0.45);
-      it.extrude = Math.min(1.05, it.extrude + step);
-      this._updatePlugMatrix(it);
-
-      if (it.extrude >= 0.92) {
-        it.removed = true;
-        this._updatePlugMatrix(it);
-        this.face.addEmptyPoreUV(it.u, it.v, 2.1 * it.radiusScale);
-        const rec = {
-          kind: it.kind,
-          sizeMm: it.sizeMm,
-          intact: true,
-          colorHex: it.colorHex,
-        };
-        removed.push(rec);
-        if (Math.random() < captureChance) {
-          captured.push(rec);
-        } else {
-          this.spawnLoosePlug(it);
-        }
-      }
-    }
-
-    for (const m of this.pimples) {
-      if (m.popped) continue;
-      const dx = m.x - point.x;
-      const dy = m.y - point.y;
-      const d2 = dx * dx + dy * dy;
-      if (d2 > r2 * 1.15) continue;
-
-      const step = (0.42 + power * 0.46) * (0.65 + softness * 0.55);
-      m.pressure = Math.min(1.05, m.pressure + step);
-      m.pus.scale.setScalar((m.ripe ? 1.0 : 0.68) * (1.0 + m.pressure * 0.34));
-
-      if (m.pressure >= 1.0) {
-        m.popped = true;
-        m.deflating = true;
-        m.deflateT = 0;
-        m.pus.visible = false;
-        this.face.clearHaloUV(m.u, m.v, 0.017 * m.scale);
-        this.face.addRednessAtUV(m.u, m.v, 0.012 * m.scale, 0.34);
-        this._spawnBurst(m);
-
-        const rec = {
-          kind: 'pimple',
-          sizeMm: m.sizeMm,
-          intact: true,
-          colorHex: 0xf7efd2,
-        };
-        removed.push(rec);
-        poppedPimples += 1;
-        if (Math.random() < captureChance) {
-          captured.push(rec);
-        } else {
-          this.spawnLoosePlug({
-            x: m.x,
-            y: m.y,
-            z: m.z,
-            normal: m.normal,
-            kind: 'pimple',
-            sizeMm: m.sizeMm,
-            colorHex: 0xf7efd2,
-          });
-        }
-      }
-    }
-
+    // At 55 ms per press, most cores emerge over 4–7 pulses. A scraper shears a wider swath.
+    const gain = mode === 'scraper' ? 0.28 + 0.26 * power : 0.144 + 0.16 * power;
+    const force = gain * (0.87 + 0.39 * softness);
+    const squeeze = (it) => {
+      if (it.removed) return;
+      const dist = distanceSq(it, point);
+      if (dist > radius * radius) return;
+      const step = force * (1 - 0.33 * Math.sqrt(dist) / radius) * (1.15 - 0.32 * it.adhesion);
+      it.extrude = Math.min(1, it.extrude + step);
+      this.active.add(it);
+      if (it.extrude < 1) return;
+      const keep = Math.random() < captureChance;
+      this._release(it, mode, !keep);
+      if (it.kind === 'pimple') poppedPimples++;
+      const rec = record(it);
+      removed.push(rec);
+      if (keep) captured.push(rec);
+    };
+    for (const it of this.plugs) squeeze(it);
+    for (const it of this.pimples) squeeze(it);
     return { removed, captured, poppedPimples, brokeOff: 0 };
   }
 
-  findNearestPullable(point, maxRadius = 0.72) {
-    let best = null;
-    let bestScore = Infinity;
-    for (const it of this.plugs) {
+  findNearestTarget(point, maxRadius = 0.20) {
+    let best = this.findNearestPullable(point, maxRadius);
+    let bestScore = best ? distanceSq(point, best) : maxRadius ** 2;
+    for (const it of this.pimples) {
       if (it.removed) continue;
-      const d = Math.hypot(it.x - point.x, it.y - point.y, it.z - point.z);
-      if (d > maxRadius) continue;
-      const bias = it.extrude > 0.2 ? -0.18 : it.kind === 'deepPlug' ? -0.12 : 0;
-      if (d + bias < bestScore) {
-        bestScore = d + bias;
+      const d2 = distanceSq(point, it);
+      if (d2 < bestScore) {
         best = it;
+        bestScore = d2;
       }
     }
     return best;
   }
 
-  pullPlugStep(item, pullDist, speed, softness) {
+  findNearestPullable(point, maxRadius = 0.24) {
+    let best = null;
+    let bestScore = Infinity;
+    for (const it of this.plugs) {
+      if (it.removed) continue;
+      const d2 = distanceSq(point, it);
+      if (d2 > maxRadius * maxRadius) continue;
+      const score = d2 * (it.extrude > 0.2 ? 0.65 : it.kind === 'deepPlug' ? 0.86 : 1);
+      if (score < bestScore) {
+        best = it;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  pullPlugStep(item, pullDist, speed, softness, pullDir) {
     if (!item || item.removed) return null;
-
-    const progress = THREE.MathUtils.clamp(pullDist / item.requiredPull, 0, 1);
+    const progress = clamp(pullDist / item.requiredPull, 0, 1);
+    if (pullDir && pullDir.lengthSq() > 0.0001) {
+      this._dir.copy(pullDir).projectOnPlane(item.normal);
+      if (this._dir.lengthSq() > 0.0001) item.tangent.copy(this._dir).normalize();
+    }
     item.extrude = Math.max(item.extrude, progress);
-    this._updatePlugMatrix(item);
-
-    const snapSpeed = 3.2 + softness * 5.8 + (item.kind === 'deepPlug' ? 0.6 : 0);
-    if (progress > 0.24 && progress < 0.88 && speed > snapSpeed) {
-      item.removed = true;
+    this.active.add(item);
+    const snapSpeed = 5.8 + softness * 4.8 - item.adhesion;
+    if (progress > 0.25 && speed > snapSpeed) {
       item.intact = false;
       item.snapped = true;
-      this._updatePlugMatrix(item);
-      this.face.addEmptyPoreUV(item.u, item.v, 3.2 * item.radiusScale);
+      this._release(item, 'tweezers', true);
       return { status: 'shattered', plug: item };
     }
-
-    if (progress >= 0.88) {
-      item.removed = true;
-      item.intact = true;
-      this._updatePlugMatrix(item);
-      this.face.addEmptyPoreUV(item.u, item.v, 4.0 * item.radiusScale);
+    if (progress >= 0.96) {
+      this._release(item, 'tweezers');
       return { status: 'intact', plug: item };
     }
-
     return { status: 'pulling', progress };
+  }
+
+  _collectLoose(point, r2, captured) {
+    let count = 0;
+    for (let i = this.looseItems.length - 1; i >= 0; i--) {
+      const it = this.looseItems[i];
+      if (distanceSq(it, point) > r2) continue;
+      if (captured) captured.push(record(it));
+      it.loose = false;
+      it.mesh.setMatrixAt(it.slot, HIDDEN);
+      it.mesh.instanceMatrix.needsUpdate = true;
+      this.looseItems.splice(i, 1);
+      count++;
+    }
+    return count;
   }
 
   vacuumArea(point, radius, power, softness) {
     const r2 = radius * radius;
     const sucked = [];
-    let looseCleared = 0;
-
     for (const it of this.plugs) {
       if (it.removed) continue;
-      const d2 = (it.x - point.x) ** 2 + (it.y - point.y) ** 2;
+      const d2 = distanceSq(it, point);
       if (d2 > r2) continue;
-
-      const resist = it.kind === 'filament' ? 0.32 : it.kind === 'blackhead' ? 0.55 : 0.85;
-      const pullGain = (0.14 + power * 0.26) * (0.65 + softness * 0.72) / resist;
-      it.extrude = Math.min(1.05, it.extrude + pullGain);
-      this._updatePlugMatrix(it);
-
-      if (it.extrude >= 0.94) {
-        it.removed = true;
-        this._updatePlugMatrix(it);
-        this.face.addEmptyPoreUV(it.u, it.v, 3.6 * it.radiusScale);
-        sucked.push({
-          kind: it.kind,
-          sizeMm: it.sizeMm,
-          intact: true,
-          colorHex: it.colorHex,
-        });
+      const pullGain = (0.14 + power * 0.26) * (0.65 + softness * 0.72) / it.adhesion;
+      it.extrude = Math.min(1, it.extrude + pullGain * (1 - d2 / r2 * 0.46));
+      this.active.add(it);
+      if (it.extrude >= 1) {
+        this._release(it, 'vacuum');
+        sucked.push(record(it));
       }
     }
-
-    for (let i = this.looseItems.length - 1; i >= 0; i--) {
-      const l = this.looseItems[i];
-      if ((l.x - point.x) ** 2 + (l.y - point.y) ** 2 <= r2 * 1.3) {
-        this.looseGroup.remove(l.mesh);
-        l.mesh.material?.dispose();
-        this.looseItems.splice(i, 1);
-        looseCleared++;
-      }
-    }
-
+    const looseCleared = this._collectLoose(point, r2 * 1.3);
     return { sucked, looseCleared };
   }
 
@@ -589,78 +448,100 @@ export class PlugSystem {
     const r2 = radius * radius;
     const captured = [];
     const removed = [];
-
-    for (let i = this.looseItems.length - 1; i >= 0; i--) {
-      const l = this.looseItems[i];
-      if ((l.x - point.x) ** 2 + (l.y - point.y) ** 2 <= r2) {
-        captured.push({ kind: l.kind, sizeMm: l.sizeMm, colorHex: l.colorHex });
-        this.looseGroup.remove(l.mesh);
-        l.mesh.material?.dispose();
-        this.looseItems.splice(i, 1);
-      }
-    }
-
+    this._collectLoose(point, r2, captured);
     for (const it of this.plugs) {
-      if (it.removed || it.extrude < 0.52) continue;
-      if ((it.x - point.x) ** 2 + (it.y - point.y) ** 2 <= r2 * 0.72) {
-        it.removed = true;
-        this._updatePlugMatrix(it);
-        this.face.addEmptyPoreUV(it.u, it.v, 2.1 * it.radiusScale);
-        const rec = { kind: it.kind, sizeMm: it.sizeMm, intact: true, colorHex: it.colorHex };
-        removed.push(rec);
-        captured.push(rec);
-      }
+      if (it.removed || it.extrude < 0.52 || distanceSq(it, point) > r2 * 0.72) continue;
+      this._release(it, 'tissue');
+      const rec = record(it);
+      removed.push(rec);
+      captured.push(rec);
     }
-
     return { captured, removed };
   }
 
-  captureNoseStripArea(xMin, xMax, yCutMin, yCutMax, softness) {
+  // The adhesive presses partially raised targets back against the surface.
+  pressUnderSheet(inside) {
+    for (const it of this.plugs) {
+      if (it.removed || !it.extrude || !inside(it.x, it.y)) continue;
+      it.extrude = it.shown = 0;
+      this.active.delete(it);
+      this._drawPlug(it, 0);
+    }
+  }
+
+  captureNoseStripArea(xMin, xMax, yCutMin, yCutMax, softness, insideContour) {
     const picked = [];
     const chance = Math.min(0.95, 0.62 + softness * 0.3);
     for (const it of this.plugs) {
-      if (it.removed) continue;
-      if (it.x < xMin || it.x > xMax || it.y < yCutMin || it.y > yCutMax) continue;
+      if (it.removed || it.x < xMin || it.x > xMax || it.y < yCutMin || it.y > yCutMax) continue;
+      if (insideContour && !insideContour(it.x, it.y)) continue;
       if (it.kind === 'deepPlug' && Math.random() > chance * 0.62) continue;
       if (Math.random() > chance) continue;
-
-      it.removed = true;
-      this._updatePlugMatrix(it);
-      this.face.addEmptyPoreUV(it.u, it.v, 3.8 * it.radiusScale);
-
-      picked.push({
-        kind: it.kind,
-        sizeMm: it.sizeMm,
-        intact: true,
-        colorHex: it.colorHex,
-        localX: it.x,
-        localY: it.y,
-        lenScale: it.lenScale,
-      });
+      this._release(it, 'strip');
+      picked.push({ ...record(it), localX: it.x, localY: it.y });
     }
     return picked;
   }
 
-  update(dt) {
-    for (const m of this.pimples) {
-      if (!m.deflating) continue;
-      m.deflateT = Math.min(1, m.deflateT + dt * 2.2);
-      const sy = THREE.MathUtils.lerp(0.85, 0.14, m.deflateT);
-      m.dome.scale.set(1.0 + m.deflateT * 0.15, sy, 1.0 + m.deflateT * 0.15);
-      if (m.deflateT >= 1) m.deflating = false;
-    }
-
-    for (let i = this.burstParticles.length - 1; i >= 0; i--) {
-      const b = this.burstParticles[i];
-      b.age += dt;
-      b.vel.y -= dt * 2.4;
-      b.mesh.position.addScaledVector(b.vel, dt);
-      b.mat.opacity = Math.max(0, 0.85 * (1 - b.age * 1.9));
-      if (b.age >= 0.55) {
-        this.burstGroup.remove(b.mesh);
-        b.mat.dispose();
-        this.burstParticles.splice(i, 1);
+  _animateRelease(it) {
+    // The base trails the cap for a moment, necks down, then lets go.
+    const duration = it.mode === 'strip' || it.mode === 'vacuum' ? 0.14 : 0.25;
+    const t = Math.min(1, it.age / duration);
+    const recoil = Math.sin(t * Math.PI);
+    const settle = smoothstep(t, 0.40, 1);
+    const isPimple = it.kind === 'pimple';
+    if (isPimple) {
+      if (t < 0.90) this._drawDome(it, (1 - smoothstep(t, 0, 0.9)) * 1.18);
+      else {
+        this.domes.setMatrixAt(it.index, HIDDEN);
+        this.domes.instanceMatrix.needsUpdate = true;
       }
+    }
+    const axis = this._dir.copy(it.normal)
+      .multiplyScalar(it.loose ? 1 - settle : 1)
+      .addScaledVector(it.tangent, 0.48 + 0.8 * recoil + settle)
+      .normalize();
+    const shrink = it.loose ? 1 : 1 - settle;
+    const length = it.lenScale * (it.snapped ? 0.46 : 1) * shrink;
+    const width = it.radiusScale * (isPimple ? 1.25 : 1) * shrink;
+    const lift = (it.mode === 'vacuum' ? 0.32 : 0.16) * recoil;
+    const start = Math.max(it.shown, 0.16);
+    const exposed = lerp(start, 1, smoothstep(t, 0, 0.32));
+    const stretch = 1 + 0.48 * Math.sin(Math.min(1, t * 1.8) * Math.PI);
+    const base = lift + 0.012 * exposed + (it.loose ? 0.032 * settle : 0);
+    this._dummy.position.copy(it).addScaledVector(it.normal, base)
+      .addScaledVector(axis, 0.161 * exposed * length * stretch);
+    this._place(it.mesh, it.slot, axis, width / Math.sqrt(stretch), length * stretch);
+
+    if (t < 0.52) {
+      const radius = (isPimple ? 1.9 : 1.2) * it.radiusScale * (1 - smoothstep(t, 0.09, 0.52));
+      this._dummy.position.copy(it).addScaledVector(it.normal, base * 0.5);
+      this._place(this.strands, this.strands.count++, it.normal, radius, base + 0.008);
+    }
+  }
+
+  update(dt) {
+    this.strands.count = this.rims.count = 0;
+    for (const it of this.active) {
+      if (!it.removed) {
+        it.shown = lerp(it.shown, it.extrude, 1 - Math.exp(-32 * dt));
+        const done = it.extrude - it.shown < 0.004;
+        if (done) it.shown = it.extrude;
+        if (it.kind === 'pimple') this._drawDome(it, 1 + 0.39 * it.shown);
+        else this._drawPlug(it, it.shown);
+        if (done) this.active.delete(it);
+        continue;
+      }
+      const prevAge = it.age;
+      it.age += dt;
+      if (prevAge < 0.25) this._animateRelease(it);
+      if (it.age >= 0.62) {
+        this.active.delete(it);
+        continue;
+      }
+      const width = it.radiusScale * (1 - smoothstep(it.age, 0.055, 0.62));
+      this._dummy.position.copy(it);
+      this._place(this.rims, this.rims.count++, it.normal, width, width);
     }
   }
 }
