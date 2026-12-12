@@ -16,13 +16,13 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500&family=Zen+Kaku+Gothic+New:wght@300;400;500&display=swap" rel="stylesheet" />
+  <link rel="preload" href="./vendor/models/Map-COL.jpg" as="image" />
+  <link rel="preload" href="./vendor/models/Infinite-Level_02_Tangent_SmoothUV.jpg" as="image" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <canvas id="c"></canvas>
+  <div id="aim" class="hidden" aria-hidden="true"></div>
 
   <!-- Start Screen -->
   <section id="start-screen" class="screen active">
@@ -42,14 +42,17 @@
       </div>
 
       <div class="start-panel card-paper">
-        <div class="steps-row" id="start-steps">
+        <details class="guide">
+          <summary data-i18n="guide">玩法说明</summary>
+          <div class="steps-row" id="start-steps">
           <div class="step-chip"><span class="step-num">01</span><span data-i18n="step1">热敷软化</span></div>
           <div class="step-chip"><span class="step-num">02</span><span data-i18n="step2">黑头痘痘 &amp; 刮屑</span></div>
           <div class="step-chip"><span class="step-num">03</span><span data-i18n="step3">旋转头部切换</span></div>
           <div class="step-chip"><span class="step-num">04</span><span data-i18n="step4">精华面膜护理</span></div>
         </div>
 
-        <p class="hint-text" data-i18n="controlHint">单指/左键操作工具 · 双指/滚轮缩放 · 点顶部切换或转动头部翻转到头顶/脸部</p>
+          <p class="hint-text" data-i18n="controlHint">单指按住或拖动，工具位于指尖上方。双指捏合缩放，也可用鼠标拖动和滚轮缩放。点「转动头部」切换视角。</p>
+        </details>
 
         <div class="selector-block">
           <div class="selector-label" data-i18n="startZoneLabel">开局视角</div>
@@ -75,12 +78,12 @@
             <button class="choice-chip" data-amount="few" data-i18n="amtFew">少量</button>
             <button class="choice-chip active" data-amount="regular" data-i18n="amtRegular">标准</button>
             <button class="choice-chip" data-amount="many" data-i18n="amtMany">偏多</button>
-            <button class="choice-chip" data-amount="dense" data-i18n="amtDense">重度 (1500+)</button>
+            <button class="choice-chip" data-amount="dense" data-i18n="amtDense">密集</button>
           </div>
         </div>
 
         <div class="start-actions">
-          <button id="btn-start" class="primary-btn" data-i18n="startBtn">开始体验</button>
+          <button id="btn-start" disabled class="primary-btn" data-i18n="startBtn">开始体验</button>
         </div>
       </div>
     </div>
@@ -113,7 +116,8 @@
         <div id="phase-badge" class="phase-pill hidden"></div>
         <div id="tool-controls" class="tool-controls hidden">
           <button id="btn-swap" class="pill-btn active-tool-btn">
-            <span data-i18n="switchTools">切换工具</span> · <span id="active-tool-name">粉刺针压圈</span>
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1.5"/><rect x="12" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="12" width="6" height="6" rx="1.5"/><rect x="12" y="12" width="6" height="6" rx="1.5"/></svg>
+            <span class="swap-label" data-i18n="switchTools">切换工具</span> <span id="active-tool-name">粉刺针压圈</span>
           </button>
           <div id="sub-controls" class="sub-controls"></div>
         </div>
@@ -171,10 +175,18 @@
   <div id="inspect-overlay" class="inspect-overlay hidden">
     <div class="inspect-top card-paper">
       <div>
-        <div id="inspect-title" class="inspect-title">工具战利品查看</div>
+        <div class="inspect-heading">
+          <span id="inspect-title" class="inspect-title">工具战利品查看</span>
+          <strong id="inspect-count"></strong>
+        </div>
         <div id="inspect-sub" class="inspect-sub">拖动 360° 旋转查看细节 · 已自动存入相册</div>
       </div>
       <button id="btn-inspect-close" class="primary-btn small" data-i18n="close">关闭</button>
+    </div>
+    <div class="inspect-zoom card-paper">
+      <button id="inspect-zoom-out"><span aria-hidden="true">−</span><span class="inspect-sr" data-i18n="inspect.zoomOut">缩小</span></button>
+      <output id="inspect-zoom-value">100%</output>
+      <button id="inspect-zoom-in"><span aria-hidden="true">+</span><span class="inspect-sr" data-i18n="inspect.zoomIn">放大</span></button>
     </div>
   </div>
 
@@ -226,7 +238,7 @@
   <section id="summary-screen" class="screen summary-screen">
     <div class="summary-card card-paper">
       <div class="summary-header">
-        <span class="summary-title" data-i18n="title">微距清肤护发</span>
+        <span class="summary-title" data-i18n="summary.title">本次护理</span>
         <span id="sum-client" class="summary-client">熬夜程序员的头皮与面部</span>
       </div>
 
@@ -235,16 +247,15 @@
         <button id="btn-sum-scalp" class="choice-chip" data-sum-zone="scalp" data-i18n="summaryViewScalp">头皮对比</button>
       </div>
 
-      <div class="ba-grid">
-        <figure class="ba-fig">
-          <img id="sum-before-img" alt="Before" />
-          <figcaption data-i18n="before">清理前</figcaption>
-        </figure>
-        <figure class="ba-fig">
-          <img id="sum-after-img" alt="After" />
-          <figcaption data-i18n="after">清理后</figcaption>
-        </figure>
+      <div class="ba-compare" id="sum-compare">
+        <img id="sum-after-img" alt="" draggable="false" />
+        <img id="sum-before-img" alt="" draggable="false" />
+        <span class="ba-label ba-before" data-i18n="before">清理前</span>
+        <span class="ba-label ba-after" data-i18n="after">清理后</span>
+        <span class="ba-divider" aria-hidden="true"></span>
+        <input id="sum-split" type="range" min="0" max="100" value="50" aria-labelledby="sum-slider-label" />
       </div>
+      <label for="sum-split" id="sum-slider-label" class="ba-hint" data-i18n="summary.drag">左右滑动，查看清理前后</label>
 
       <div class="summary-main">
         <div class="trophy-box">
@@ -254,9 +265,13 @@
         <div class="stats-box">
           <div class="hero-stat-label" data-i18n="allRemoved">总计清除（脸部+头皮）</div>
           <div id="sum-total-out" class="hero-stat-num">0</div>
-          <dl id="sum-stats-list" class="stats-list"></dl>
+          <div id="sum-zones"></div>
         </div>
       </div>
+      <details id="sum-details">
+        <summary data-i18n="summary.details">清理明细</summary>
+        <dl id="sum-stats-list" class="stats-list"></dl>
+      </details>
 
       <div class="summary-actions">
         <button id="btn-save-card" class="primary-btn" data-i18n="saveImage">保存结果图</button>
@@ -275,6 +290,7 @@
       </div>
       <p class="album-note" data-i18n="longPressSaveHint">长按下方图片即可保存到手机相册或转发给朋友</p>
       <img id="save-preview-img" class="save-preview-img" alt="Result Card" />
+      <button id="btn-share-card" class="primary-btn small hidden" data-i18n="shareImage">分享结果图</button>
     </div>
   </div>
 

@@ -2,45 +2,138 @@ import * as THREE from '../vendor/three.module.min.js';
 import { partCenterX, partHalfWidth, getScalpHeight, getScalpNormal } from './scalp.js';
 import { AMOUNT_COUNTS } from './state.js';
 
-function createCuppedFlakeGeo(seed = 1, thickness = 0.018, detail = 12, curl = 0.10) {
-  const shape = new THREE.Shape();
+const LOOSE_LIMIT = 96;
+
+// Ivory center, a translucent broken edge and a curled lip. Reused on
+// skin and tools so the collected shapes retain their characteristic scales.
+export function createCuppedFlakeGeo(seed = 1, thickness = 0.018, detail = 12, curl = 0.10) {
+  const pos = [0, 0, 0], color = [0.94, 0.88, 0.79, 1], indices = [];
   for (let i = 0; i < detail; i++) {
     const a = (i / detail) * Math.PI * 2;
-    const wave = 0.11 * Math.sin(a * 2.0 + seed * 3.1) + 0.06 * Math.cos(a * 3.0 + seed * 1.9) + 0.03 * Math.sin(a * 5.0 + seed);
-    const r = Math.max(0.28, 0.44 + wave);
+    const wave = 0.10 * Math.sin(2 * a + seed * 3.1) + 0.07 * Math.cos(3 * a + seed) + 0.042 * Math.sin(5 * a + seed);
+    const r = 0.44 + wave;
     const x = Math.cos(a) * r;
-    const y = Math.sin(a) * r * (0.72 + 0.22 * Math.sin(seed * 1.7));
-    if (i === 0) shape.moveTo(x, y);
-    else shape.lineTo(x, y);
+    const z = -Math.sin(a) * r * (0.78 + 0.18 * Math.sin(seed * 1.7));
+    const lift = thickness * 0.45 + r * r * curl * (0.66 + 0.55 * Math.cos(a + seed));
+    pos.push(x * 0.65, lift * 0.21, z * 0.65, x, lift, z);
+    color.push(1, 0.97, 0.90, 0.95, 1, 1, 1, 0.46 + 0.18 * Math.sin(a * 3));
+    const k = 1 + i * 2, next = 1 + (i + 1) % detail * 2;
+    indices.push(0, k, next, k, k + 1, next, next, k + 1, next + 1);
   }
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: thickness,
-    bevelEnabled: true,
-    bevelSegments: 1,
-    steps: 1,
-    bevelSize: thickness * 0.42,
-    bevelThickness: thickness * 0.38,
-  });
-  geo.rotateX(-Math.PI / 2);
-  geo.center();
-
-  // Gently cup/curl outer rim vertices upward so raking light catches flaky edges
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const r2 = x * x + z * z;
-    pos.setY(i, y + r2 * curl);
-  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(color, 4));
+  geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
 }
 
+// One instanced batch for the working edge of each tool. The finite visible
+// sample rolls over as new pieces arrive, while the full tally is retained.
+export class ResidueLayer {
+  constructor(isComb) {
+    this.isComb = isComb;
+    this.capacity = isComb ? 240 : 180;
+    this.geometry = createCuppedFlakeGeo(4.7, 0.009, 10, 0.11);
+    this.material = new THREE.MeshStandardMaterial({
+      roughness: isComb ? 0.67 : 0.49,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.97,
+      forceSinglePass: true,
+    });
+    this.mesh = new THREE.InstancedMesh(this.geometry, this.material, this.capacity);
+    this.mesh.frustumCulled = false;
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.tmp = new THREE.Object3D();
+    this.color = new THREE.Color();
+    this.clear();
+  }
+
+  clear() {
+    this.items = [];
+    this.count = 0;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+    this.moving = [];
+  }
+
+  add(items) {
+    const now = performance.now();
+    for (const it of items) {
+      const index = this.count++ % this.capacity;
+      const u = THREE.MathUtils.clamp((it.localX ?? (Math.random() * 2 - 1)) * 0.5 + 0.5, 0, 1);
+      const y = 0.063 + Math.random() * (this.isComb ? 0.32 : 0.22);
+      const x = this.isComb ? -1.12 + (Math.floor(u * 32.99) + 0.5) * 2.24 / 33 : (u - 0.5) * 1.33;
+      const z = this.isComb ? 0.037 + Math.random() * 0.032 : 0.053 + y * 0.24 + Math.random() * 0.044;
+      const size = it.kind === 'plaque' ? 0.145 : it.kind === 'fine' ? 0.062 : 0.093;
+      const piece = { index, started: now, x, y, z, size, angle: Math.random() * Math.PI * 2 };
+      this.items[index] = piece;
+      this.moving.push(piece);
+      this.mesh.setColorAt(index, this.color.setHex(it.colorHex ?? 0xf3dfba));
+    }
+    this.mesh.count = Math.min(this.count, this.capacity);
+    this.mesh.visible = this.mesh.count > 0;
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    this.update(now);
+  }
+
+  update(now = performance.now()) {
+    if (!this.moving.length) return;
+    for (let i = this.moving.length - 1; i >= 0; i--) {
+      const piece = this.moving[i];
+      const { index, started, x, y, z, size, angle } = piece;
+      if (this.items[index] !== piece) {
+        this.moving.splice(i, 1);
+        continue;
+      }
+      const p = Math.min(1, (now - started) / 185);
+      const arc = Math.sin(Math.PI * p);
+      this.tmp.position.set(x, y * (1 - (1 - p) ** 3) + 0.034 * arc, z + 0.072 * arc);
+      this.tmp.scale.set(size, size * 4.3, size * 0.87);
+      this.tmp.rotation.set(0.14 + p * 1.25 + arc * 0.35, angle, Math.cos(angle) * 0.34);
+      this.tmp.updateMatrix();
+      this.mesh.setMatrixAt(index, this.tmp.matrix);
+      if (p >= 1) this.moving.splice(i, 1);
+    }
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.boundingBox = this.mesh.boundingSphere = null;
+  }
+
+  cloneTool(model) {
+    this.update(Infinity);
+    const clone = model.clone();
+    clone.userData.dispose = () => clone.traverse((child) => {
+      if (child.isInstancedMesh) child.dispose();
+    });
+    return clone;
+  }
+
+  scatterOnCloth(group) {
+    if (!this.items.length) return;
+    const batch = new THREE.InstancedMesh(this.geometry, this.material, this.items.length);
+    for (const { index, angle, size } of this.items) {
+      const r = Math.sqrt(Math.random()) * 1.24;
+      const x = this.isComb ? r * Math.cos(angle) : (Math.random() - 0.5) * 2;
+      const z = this.isComb ? r * Math.sin(angle) * 0.85 : (Math.random() - 0.5) * 0.53;
+      const fold = this.isComb ? 0.032 * Math.sin(x * 1.9) * Math.cos(z * 1.5) : 0;
+      this.tmp.position.set(x, fold + 0.012 + Math.random() * 0.025, z);
+      this.tmp.scale.set(size * 1.20, size * 4, size);
+      this.tmp.rotation.set(Math.random() * 0.33, angle, Math.random() * 0.32);
+      this.tmp.updateMatrix();
+      batch.setMatrixAt(index, this.tmp.matrix);
+      this.mesh.getColorAt(index, this.color);
+      batch.setColorAt(index, this.color);
+    }
+    group.add(batch);
+    return batch;
+  }
+}
+
 export class FlakeSystem {
-  constructor(scalp) {
+  constructor(scalp, hair) {
+    this.hair = hair;
     this.scalp = scalp;
     this.group = new THREE.Group();
     this.plaquesGroup = new THREE.Group();
@@ -51,6 +144,15 @@ export class FlakeSystem {
     this.group.add(this.dustGroup);
 
     this.fineGeo = createCuppedFlakeGeo(1.4, 0.005, 8, 0.05);
+    this.looseMesh = new THREE.InstancedMesh(this.fineGeo, new THREE.MeshStandardMaterial({
+      roughness: 0.85, side: THREE.DoubleSide, vertexColors: true,
+      transparent: true, opacity: 0.93, forceSinglePass: true,
+    }), LOOSE_LIMIT);
+    this.looseMesh.count = 0;
+    this.looseMesh.visible = false;
+    this.looseMesh.frustumCulled = false;
+    this.looseMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.looseGroup.add(this.looseMesh);
     this.clumpGeo = createCuppedFlakeGeo(3.5, 0.011, 9, 0.04);
     this.sleeveGeo = new THREE.CylinderGeometry(0.015, 0.022, 0.09, 7, 1, true);
     this.plaqueGeos = [
@@ -84,6 +186,12 @@ export class FlakeSystem {
       side: THREE.DoubleSide,
     });
 
+    this.plaqueMat = new THREE.MeshStandardMaterial({ roughness: 0.71, transparent: true, opacity: 0.93 });
+    for (const mat of [this.fineMat, this.clumpMat, this.plaqueMat]) {
+      mat.vertexColors = true;
+      mat.side = THREE.DoubleSide;
+      mat.forceSinglePass = true;
+    }
     this.fineMesh = null;
     this.clumpMesh = null;
     this.sleeveMesh = null;
@@ -132,13 +240,11 @@ export class FlakeSystem {
     while (this.plaquesGroup.children.length > 0) {
       const m = this.plaquesGroup.children[0];
       this.plaquesGroup.remove(m);
-      m.material?.dispose();
+      m.dispose();
     }
-    while (this.looseGroup.children.length > 0) {
-      const m = this.looseGroup.children[0];
-      this.looseGroup.remove(m);
-      m.material?.dispose();
-    }
+    this.looseMesh.visible = false;
+    this.looseMesh.count = 0;
+    this.looseDirty = false;
     while (this.dustGroup.children.length > 0) {
       const m = this.dustGroup.children[0];
       this.dustGroup.remove(m);
@@ -152,23 +258,16 @@ export class FlakeSystem {
     this.dustMotes = [];
   }
 
-  _samplePartPosition(spread = 1.4, onHairShoulders = false) {
-    const z = (Math.random() - 0.5) * 10.6;
-    const cx = partCenterX(z);
-    let x;
-    let offset = 0.014;
-    if (onHairShoulders) {
-      const side = Math.random() > 0.5 ? 1 : -1;
-      const dist = 1.05 + Math.pow(Math.random(), 0.85) * 2.55;
-      x = cx + side * dist;
-      offset = 0.09 + Math.random() * 0.10;
-    } else {
-      const bias = (Math.random() - 0.5) * 2;
-      x = cx + Math.sign(bias) * Math.pow(Math.abs(bias), 0.78) * spread;
+  _samplePartPosition(spread, onHair = false, z = (Math.random() - 0.5) * 10.1) {
+    const roots = this.hair?.strands;
+    if (onHair && roots?.length) {
+      const root = roots[Math.floor(Math.random() * roots.length)];
+      const { x, y, z } = root.anchor;
+      return { x, y, z, normal: getScalpNormal(x, z), tangent: root.tangent, offset: 0.011 };
     }
-    const y = getScalpHeight(x, z);
-    const normal = getScalpNormal(x, z);
-    return { x, y, z, normal, offset };
+    const bias = Math.random() * 2 - 1;
+    const x = partCenterX(z) + bias * spread * partHalfWidth(z);
+    return { x, y: getScalpHeight(x, z), z, normal: getScalpNormal(x, z), offset: 0.005 };
   }
 
   _flakeColor(yellowBias, kind) {
@@ -191,12 +290,12 @@ export class FlakeSystem {
     const geo = kind === 'fine' ? this.fineGeo : kind === 'clump' ? this.clumpGeo : this.sleeveGeo;
     const mat = kind === 'fine' ? this.fineMat : kind === 'clump' ? this.clumpMat : this.sleeveMat;
     const mesh = new THREE.InstancedMesh(geo, mat, count);
-    mesh.castShadow = true;
+    mesh.castShadow = kind !== 'fine';
     const items = [];
 
     for (let i = 0; i < count; i++) {
       // Scatter 26% of fine dry scales visibly along the dark parted hair shoulders
-      const onHair = kind === 'fine' && Math.random() < 0.26;
+      const onHair = kind === 'sleeve' || (kind === 'fine' && Math.random() < 0.26);
       const spread = kind === 'sleeve' ? 1.45 : kind === 'clump' ? 1.18 : 1.12;
       const p = this._samplePartPosition(spread, onHair);
 
@@ -224,12 +323,12 @@ export class FlakeSystem {
       };
       items.push(item);
 
-      const surfaceOffset = kind === 'sleeve' ? 0.028 : kind === 'clump' ? 0.011 : p.offset;
-      this._q.setFromUnitVectors(this._up, item.normal);
+      const surfaceOffset = kind === 'sleeve' ? 0.002 : p.offset;
+      this._q.setFromUnitVectors(this._up, kind === 'sleeve' && p.tangent ? p.tangent : item.normal);
       this._dummy.position.set(item.x, item.y, item.z).addScaledVector(item.normal, surfaceOffset);
       this._dummy.quaternion.copy(this._q).multiply(new THREE.Quaternion().setFromAxisAngle(this._up, item.rotY));
       if (kind === 'fine') {
-        this._dummy.scale.set(scale, 0.85, scale * (0.68 + Math.random() * 0.52));
+        this._dummy.scale.set(scale, 0.49, scale * (0.68 + Math.random() * 0.52));
       } else if (kind === 'clump') {
         this._dummy.scale.set(scale, 0.6 + Math.random() * 0.4, scale * (0.72 + Math.random() * 0.46));
       } else {
@@ -257,6 +356,14 @@ export class FlakeSystem {
   }
 
   _buildPlaques(targetCount, preset, settings) {
+    const batches = this.plaqueGeos.map((geo) => {
+      const batch = new THREE.InstancedMesh(geo, this.plaqueMat, Math.ceil(targetCount / this.plaqueGeos.length));
+      batch.count = 0;
+      batch.castShadow = true;
+      batch.receiveShadow = true;
+      this.plaquesGroup.add(batch);
+      return batch;
+    });
     let attempts = 0;
     let count = 0;
     const maxAttempts = targetCount * 14;
@@ -264,8 +371,7 @@ export class FlakeSystem {
     while (count < targetCount && attempts < maxAttempts) {
       attempts++;
       const z = (Math.random() - 0.5) * 10.2;
-      const hw = partHalfWidth(z);
-      const p = this._samplePartPosition(hw * 0.92, false);
+      const p = this._samplePartPosition(0.91, false, z);
 
       const isRare = count < Math.max(4, Math.floor(targetCount * 0.15));
       const sizeScale = isRare
@@ -287,16 +393,10 @@ export class FlakeSystem {
       if (tooClose) continue;
 
       const sizeMm = Number((sizeScale * 10.4).toFixed(1));
-      const geo = this.plaqueGeos[count % this.plaqueGeos.length];
-      const mat = new THREE.MeshStandardMaterial({
-        color: this._flakeColor(settings.flakeColor + (isRare ? 0.16 : 0.02), 'plaque'),
-        roughness: isRare ? 0.56 : 0.80,
-        metalness: 0.01,
-        transparent: true,
-        opacity: isRare ? 0.93 : 0.87,
-      });
-
-      const mesh = new THREE.Mesh(geo, mat);
+      const batch = batches[count % batches.length];
+      const index = batch.count++;
+      const color = this._flakeColor(settings.flakeColor + (isRare ? 0.16 : 0.02), 'plaque');
+      const mesh = new THREE.Object3D();
       const qNorm = new THREE.Quaternion().setFromUnitVectors(this._up, p.normal);
       const qYaw = new THREE.Quaternion().setFromAxisAngle(this._up, Math.random() * Math.PI * 2);
       const baseQuat = qNorm.clone().multiply(qYaw);
@@ -304,15 +404,15 @@ export class FlakeSystem {
       mesh.position.set(p.x, p.y, p.z).addScaledVector(p.normal, 0.008);
       mesh.quaternion.copy(baseQuat);
       mesh.scale.set(sizeScale, isRare ? 1.25 : 0.95, sizeScale * (0.78 + Math.random() * 0.35));
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.updateMatrix();
+      batch.setMatrixAt(index, mesh.matrix);
+      batch.setColorAt(index, color);
 
       this.scalp.addPlaqueShadow(p.x, p.z, 0.09 + sizeScale * 0.24);
 
-      this.plaquesGroup.add(mesh);
       this.plaques.push({
         id: `plaque_${count}`,
-        mesh,
+        mesh, batch, index,
         x: p.x,
         y: p.y,
         z: p.z,
@@ -326,7 +426,7 @@ export class FlakeSystem {
         liftAngle: 0,
         hardness: (isRare ? 0.92 : 0.62) * (0.5 + settings.hardness * 0.7),
         removed: false,
-        colorHex: mat.color.getHex(),
+        colorHex: color.getHex(),
       });
       count++;
     }
@@ -351,7 +451,7 @@ export class FlakeSystem {
 
   spawnDustMotes(worldPos, count = 3) {
     for (let i = 0; i < count; i++) {
-      if (this.dustMotes.length > 50) {
+      if (this.dustMotes.length >= 18) {
         const old = this.dustMotes.shift();
         this.dustGroup.remove(old.mesh);
         old.mesh.material.dispose();
@@ -382,15 +482,8 @@ export class FlakeSystem {
 
   spawnLooseDebris(worldPos, count = 1, colorHex = 0xf4ecd8, scale = 0.085) {
     for (let i = 0; i < count; i++) {
-      if (this.looseItems.length > 150) {
-        const old = this.looseItems.shift();
-        this.looseGroup.remove(old.mesh);
-        old.mesh.material.dispose();
-      }
-      const m = new THREE.Mesh(
-        this.fineGeo,
-        new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.85 })
-      );
+      if (this.looseItems.length >= LOOSE_LIMIT) this.looseItems.shift();
+      const m = new THREE.Object3D();
       const jitterX = (Math.random() - 0.5) * 0.55;
       const jitterZ = (Math.random() - 0.5) * 0.55;
       const sx = worldPos.x + jitterX;
@@ -400,11 +493,12 @@ export class FlakeSystem {
       m.rotation.set(Math.random() * 2, Math.random() * 6, Math.random() * 2);
 
       const distPart = Math.abs(sx - partCenterX(sz));
-      const restOffset = distPart > 0.85 ? 0.16 + Math.random() * 0.14 : 0.032;
+      const restOffset = distPart > 0.85 ? 0.09 + Math.random() * 0.065 : 0.012;
 
-      this.looseGroup.add(m);
+      this.looseDirty = true;
       this.looseItems.push({
         mesh: m,
+        color: new THREE.Color(colorHex),
         vx: (Math.random() - 0.5) * 1.4,
         vy: 0.8 + Math.random() * 0.9,
         vz: (Math.random() - 0.5) * 1.4,
@@ -415,8 +509,14 @@ export class FlakeSystem {
   }
 
   updateLoose(dt) {
-    for (const d of this.looseItems) {
-      if (d.settled) continue;
+    let changed = this.looseDirty;
+    for (let i = 0; i < this.looseItems.length; i++) {
+      const d = this.looseItems[i];
+      if (this.looseDirty) this.looseMesh.setColorAt(i, d.color);
+      if (d.settled) {
+        if (this.looseDirty) this.looseMesh.setMatrixAt(i, d.mesh.matrix);
+        continue;
+      }
       d.vy -= 7.5 * dt;
       d.mesh.position.x += d.vx * dt;
       d.mesh.position.y += d.vy * dt;
@@ -427,8 +527,20 @@ export class FlakeSystem {
       const floorY = getScalpHeight(d.mesh.position.x, d.mesh.position.z) + d.restOffset;
       if (d.mesh.position.y <= floorY) {
         d.mesh.position.y = floorY;
+        d.mesh.quaternion.setFromUnitVectors(this._up, getScalpNormal(d.mesh.position.x, d.mesh.position.z));
+        d.mesh.rotateY(Math.random() * Math.PI);
         d.settled = true;
       }
+      d.mesh.updateMatrix();
+      this.looseMesh.setMatrixAt(i, d.mesh.matrix);
+      changed = true;
+    }
+    if (changed) {
+      this.looseMesh.count = this.looseItems.length;
+      this.looseMesh.visible = this.looseMesh.count > 0;
+      this.looseMesh.instanceMatrix.needsUpdate = true;
+      if (this.looseDirty && this.looseMesh.instanceColor) this.looseMesh.instanceColor.needsUpdate = true;
+      this.looseDirty = false;
     }
 
     for (let i = this.dustMotes.length - 1; i >= 0; i--) {
@@ -449,8 +561,7 @@ export class FlakeSystem {
 
   _disposePlaque(p) {
     if (!p || !p.mesh) return;
-    this.plaquesGroup.remove(p.mesh);
-    p.mesh.material?.dispose();
+    this._hideInstance(p.batch, p.index);
   }
 
   scrapeArea(worldPos, radius, power, speed, softness, toolType, captureChance = 0.72, dragDir = null) {
@@ -474,7 +585,7 @@ export class FlakeSystem {
           it.removed = true;
           this._hideInstance(mesh, i);
           const col = kind === 'fine' ? 0xfbf8f0 : 0xf4e3bd;
-          const entry = { kind, sizeMm: kind === 'fine' ? 1.1 : 1.9, colorHex: col };
+          const entry = { kind, localX: dx / radius, sizeMm: kind === 'sleeve' ? 0.95 : it.scale * 10.4, colorHex: col };
           removed.push(entry);
 
           if (Math.random() > captureChance) {
@@ -523,9 +634,10 @@ export class FlakeSystem {
         const tooViolent = speed > 6.5 && softness < 0.35 && toolType === 'comb' && Math.random() < 0.35;
         if (tooViolent) {
           shattered++;
+          removed.push({ kind: 'plaque', sizeMm: p.sizeMm, intact: false });
           this.spawnLooseDebris(new THREE.Vector3(p.x, p.y, p.z), 3, p.colorHex, 0.105);
         } else {
-          const entry = { kind: 'plaque', sizeMm: p.sizeMm, intact: true, colorHex: p.colorHex };
+          const entry = { kind: 'plaque', localX: dx / radius, sizeMm: p.sizeMm, intact: true, colorHex: p.colorHex };
           captured.push(entry);
           removed.push(entry);
         }
@@ -542,7 +654,15 @@ export class FlakeSystem {
   _applyPlaqueTransform(p) {
     const qLift = new THREE.Quaternion().setFromAxisAngle(p.hingeAxis, p.liftAngle);
     p.mesh.quaternion.copy(p.baseQuat).multiply(qLift);
-    p.mesh.position.set(p.x, p.y, p.z).addScaledVector(p.normal, 0.016 + p.liftAngle * 0.13);
+    // Keep one edge planted while the opposite edge rises.
+    const half = p.sizeScale * 0.42;
+    const pull = new THREE.Vector3().crossVectors(p.hingeAxis, this._up).applyQuaternion(p.baseQuat);
+    p.mesh.position.set(p.x, p.y, p.z)
+      .addScaledVector(p.normal, 0.008 + Math.sin(p.liftAngle) * half)
+      .addScaledVector(pull, half * (Math.cos(p.liftAngle) - 1));
+    p.mesh.updateMatrix();
+    p.batch.setMatrixAt(p.index, p.mesh.matrix);
+    p.batch.instanceMatrix.needsUpdate = true;
   }
 
   findNearestPlaque(worldPos, maxDist = 0.75) {
@@ -588,7 +708,7 @@ export class FlakeSystem {
       const snapshot = {
         sizeMm: plaque.sizeMm,
         colorHex: plaque.colorHex,
-        geometry: plaque.mesh.geometry,
+        geometry: plaque.batch.geometry,
         scale: plaque.mesh.scale.clone(),
       };
       this._disposePlaque(plaque);
@@ -638,8 +758,7 @@ export class FlakeSystem {
       const dx = d.mesh.position.x - worldPos.x;
       const dz = d.mesh.position.z - worldPos.z;
       if (dx * dx + dz * dz <= r2 * 1.4) {
-        this.looseGroup.remove(d.mesh);
-        d.mesh.material.dispose();
+        this.looseDirty = true;
         this.looseItems.splice(i, 1);
         looseCleared++;
       }
@@ -656,8 +775,7 @@ export class FlakeSystem {
       const dx = d.mesh.position.x - worldPos.x;
       const dz = d.mesh.position.z - worldPos.z;
       if (dx * dx + dz * dz <= r2) {
-        this.looseGroup.remove(d.mesh);
-        d.mesh.material.dispose();
+        this.looseDirty = true;
         this.looseItems.splice(i, 1);
         swept++;
       }

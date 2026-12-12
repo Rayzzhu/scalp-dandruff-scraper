@@ -2,24 +2,88 @@ import * as THREE from '../vendor/three.module.min.js';
 
 export const SCALP_SPAN_X = 11.4;
 export const SCALP_SPAN_Z = 12.6;
+const SEGMENTS = 120;
+const ROW = SEGMENTS + 1;
+let crown = null;
+
+// Both the playable surface and all tool/strand contact points use this grid.
+// Project only upper triangles once, avoiding a full mesh raycast per sample.
+function rasterizeCrown(geometry) {
+  const pos = geometry.attributes.position;
+  const idx = geometry.index?.array;
+  const heights = new Float32Array(ROW * ROW).fill(-Infinity);
+  const sx = SEGMENTS / SCALP_SPAN_X;
+  const sz = SEGMENTS / SCALP_SPAN_Z;
+  for (let i = 0; i < (idx?.length ?? pos.count); i += 3) {
+    const a = idx ? idx[i] : i;
+    const b = idx ? idx[i + 1] : i + 1;
+    const c = idx ? idx[i + 2] : i + 2;
+    const ay = pos.getY(a), by = pos.getY(b), cy = pos.getY(c);
+    if (Math.max(ay, by, cy) < -2.9) continue;
+    const ax = pos.getX(a) * sx + SEGMENTS / 2;
+    const az = pos.getZ(a) * sz + SEGMENTS / 2;
+    const bx = pos.getX(b) * sx + SEGMENTS / 2;
+    const bz = pos.getZ(b) * sz + SEGMENTS / 2;
+    const cx = pos.getX(c) * sx + SEGMENTS / 2;
+    const cz = pos.getZ(c) * sz + SEGMENTS / 2;
+    const det = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+    if (det > -1e-6) continue;
+    const maxX = Math.min(SEGMENTS, Math.floor(Math.max(ax, bx, cx)));
+    const maxZ = Math.min(SEGMENTS, Math.floor(Math.max(az, bz, cz)));
+    for (let z = Math.max(0, Math.ceil(Math.min(az, bz, cz))); z <= maxZ; z++) {
+      for (let x = Math.max(0, Math.ceil(Math.min(ax, bx, cx))); x <= maxX; x++) {
+        const u = ((x - ax) * (cz - az) - (z - az) * (cx - ax)) / det;
+        const v = ((z - az) * (bx - ax) - (x - ax) * (bz - az)) / det;
+        if (u < -1e-6 || v < -1e-6 || u + v > 1.000001) continue;
+        const k = z * ROW + x;
+        const y = ay + (by - ay) * u + (cy - ay) * v;
+        const wx = (x - SEGMENTS / 2) / sx;
+        const wz = (z - SEGMENTS / 2) / sz;
+        // Leave a tiny gap over the actual scan to prevent depth flicker.
+        const lift = 0.024 + 0.018 * THREE.MathUtils.smoothstep(Math.abs(wx - partCenterX(wz)), 0.22, 1.35);
+        heights[k] = Math.max(heights[k], y + lift);
+      }
+    }
+  }
+  return heights;
+}
+
+export function crownWeight(x, z) {
+  const r = Math.hypot(x / 5.34, (z + 0.12) / 6.12);
+  const edge = 0.989 + 0.009 * Math.sin(7 * x + z) + 0.006 * Math.cos(11 * z - x);
+  return 1 - THREE.MathUtils.smoothstep(r, edge - 0.114, edge);
+}
 
 export function partCenterX(z) {
   return (
     0.24 * Math.sin(z * 0.38 + 0.35) +
     0.10 * Math.cos(z * 0.88 - 0.2) +
-    0.04 * Math.sin(z * 1.9)
+    0.04 * Math.sin(z * 1.9) + 0.027 * Math.cos(z * 4.2)
   );
 }
 
 export function partHalfWidth(z) {
   return (
-    0.98 +
-    0.12 * Math.sin(z * 0.62 + 0.5) +
-    0.07 * Math.cos(z * 1.45)
+    0.83 + 0.09 * Math.sin(z * 0.62 + 0.5) +
+    0.074 * Math.cos(z * 1.45) + 0.033 * Math.sin(z * 5.1)
   );
 }
 
 export function getScalpHeight(x, z) {
+  if (crown) {
+    const gx = THREE.MathUtils.clamp((x / SCALP_SPAN_X + 0.5) * SEGMENTS, 0, SEGMENTS);
+    const gz = THREE.MathUtils.clamp((z / SCALP_SPAN_Z + 0.5) * SEGMENTS, 0, SEGMENTS);
+    const ix = Math.min(SEGMENTS - 1, Math.floor(gx));
+    const iz = Math.min(SEGMENTS - 1, Math.floor(gz));
+    const u = gx - ix, v = gz - iz;
+    const k = iz * ROW + ix;
+    const a = crown[k], b = crown[k + 1], c = crown[k + ROW], d = crown[k + ROW + 1];
+    // Same diagonal as PlaneGeometry so even lifted scales touch at the center.
+    if (Number.isFinite(a + b + c + d)) {
+      return u + v <= 1 ? a + u * (b - a) + v * (c - a)
+        : d + (1 - u) * (c - d) + (1 - v) * (b - d);
+    }
+  }
   const rx = 6.0;
   const rz = 7.0;
   const nx = x / rx;
@@ -105,44 +169,135 @@ function createMicroBumpTexture() {
   return tex;
 }
 
-function createCrownAlphaTexture() {
-  const size = 256;
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, size, size);
+// The upper scan is not a height field at the temples or nape. Paint and
+// grow the shorter undercut on the original triangles, down to the ears.
+function shortHairDensity(x, y, z) {
+  const side = Math.abs(x);
+  const rear = THREE.MathUtils.smoothstep(-z, 1.2, 5.8);
+  const temple = THREE.MathUtils.smoothstep(z, 2.5, 5.5);
+  const front = THREE.MathUtils.smoothstep(z, 4.3, 6.25);
+  const peak = Math.exp(-((x / 1.5) ** 2));
+  const edge = -4.95 - 3.75 * rear + 3.45 * temple
+    - 0.42 * peak * front + 0.14 * Math.sin(x * 2.8 + z) + 0.10 * Math.cos(z * 4 - x);
+  const fade = 3.45 + 1.6 * rear - 1.98 * temple;
+  const ears = 1 - THREE.MathUtils.smoothstep(side, 5.55, 5.91);
+  const part = THREE.MathUtils.smoothstep(Math.abs(x - partCenterX(z)), 0.16, 1.13);
+  const opening = THREE.MathUtils.smoothstep(z, 5.03, 6.42);
+  const seam = THREE.MathUtils.smoothstep(-z, 5.05, 6.48);
+  const fill = part + (1 - part) * Math.max(seam, opening * 0.82);
+  return ears * fill * THREE.MathUtils.smoothstep(y, edge, edge + fade);
+}
 
-  const g = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.31, size * 0.5, size * 0.5, size * 0.49);
-  g.addColorStop(0.0, '#fff');
-  g.addColorStop(0.75, '#e8e8e8');
-  g.addColorStop(1.0, '#000');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, size, size);
+function createShortHair(geometry) {
+  const pos = geometry.attributes.position;
+  const indices = geometry.index.array;
+  const baseColors = new Float32Array(pos.count * 4);
+  const baseIndices = [];
+  const points = [], colors = [], normals = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const root = new THREE.Vector3(), normal = new THREE.Vector3();
+  const flow = new THREE.Vector3(), across = new THREE.Vector3();
+  const tri = new THREE.Triangle(a, b, c);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    if (y < -9 || y > 1.22) continue;
+    const density = shortHairDensity(x, y, z);
+    const shade = 1.3 - density * 0.48;
+    baseColors.set([0.036 * shade, 0.022 * shade, 0.017 * shade, 0.985 * density], i * 4);
+  }
 
-  const tex = new THREE.CanvasTexture(c);
-  return tex;
+  for (let i = 0; i < indices.length; i += 3) {
+    const ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+    if (baseColors[4 * ia + 3] + baseColors[4 * ib + 3] + baseColors[4 * ic + 3] < 0.01) continue;
+    baseIndices.push(ia, ib, ic);
+    a.fromBufferAttribute(pos, ia);
+    b.fromBufferAttribute(pos, ib);
+    c.fromBufferAttribute(pos, ic);
+    tri.getNormal(normal);
+    const n = Math.floor(tri.getArea() * 109 + Math.random());
+    for (let j = 0; j < n; j++) {
+      let u = Math.random(), v = Math.random();
+      if (u + v > 1) { u = 1 - u; v = 1 - v; }
+      root.copy(a).multiplyScalar(1 - u - v).addScaledVector(b, u).addScaledVector(c, v);
+      const { x, y, z } = root;
+      if (y > -0.05 && crownWeight(x, z) > 0.96) continue;
+      const density = shortHairDensity(x, y, z);
+      if (Math.random() > Math.sqrt(density) || density < 0.006) continue;
+      // The direction winds away from the part and down around each ear.
+      const side = x < 0 ? -1 : 1;
+      const front = THREE.MathUtils.smoothstep(z, 2.8, 6);
+      flow.set(side * (0.13 + 0.94 * front) + Math.random() * 0.36 - 0.18,
+        -1 + front * 0.78, -0.62 + Math.random() * 0.42);
+      flow.projectOnPlane(normal).normalize();
+      across.crossVectors(flow, normal).normalize();
+      const len = (0.08 + 0.54 * density ** 1.7) * (0.58 + 0.71 * Math.random());
+      const w = (0.006 + 0.010 * Math.random()) * (0.77 + density * 0.23);
+      const shade = 0.48 + Math.random() * 0.94;
+      for (let step = 0; step < 3; step++) {
+        const offset = (step === 0 ? -w : step === 1 ? w : 0);
+        // One tapered stroke. Both base vertices lie on the same triangle.
+        const d = step === 2 ? len : 0;
+        const h = 0.007 + 0.024 * d;
+        points.push(x + flow.x * d + normal.x * h + across.x * offset,
+          y + flow.y * d + normal.y * h + across.y * offset,
+          z + flow.z * d + normal.z * h + across.z * offset);
+        normals.push(normal.x, normal.y, normal.z);
+        colors.push(0.042 * shade, 0.025 * shade, 0.019 * shade,
+          (step === 2 ? 0.39 : 0.87) * Math.sqrt(density));
+      }
+    }
+  }
+
+  const bed = new THREE.BufferGeometry();
+  bed.setAttribute('position', pos);
+  bed.setAttribute('normal', geometry.attributes.normal);
+  bed.setAttribute('color', new THREE.BufferAttribute(baseColors, 4));
+  bed.setIndex(baseIndices);
+  const stubble = new THREE.BufferGeometry();
+  stubble.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  stubble.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  stubble.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+  const group = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true, transparent: true, roughness: 0.67, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
+  const undercoat = new THREE.Mesh(bed, material);
+  undercoat.renderOrder = -4;
+  const tips = new THREE.Mesh(stubble, material);
+  tips.renderOrder = -3;
+  group.add(undercoat, tips);
+  return group;
+}
+
+function makeSurface() {
+  const geo = new THREE.PlaneGeometry(SCALP_SPAN_X, SCALP_SPAN_Z, SEGMENTS, SEGMENTS);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 4).fill(1);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const y = crown ? crown[i] : getScalpHeight(x, z);
+    pos.setY(i, Number.isFinite(y) ? y : 0);
+    colors[4 * i + 3] = y > -2.85 ? crownWeight(x, z) : 0;
+  }
+  const indices = [];
+  const src = geo.index.array;
+  for (let i = 0; i < src.length; i += 3) {
+    const a = src[i], b = src[i + 1], c = src[i + 2];
+    if (colors[4 * a + 3] && colors[4 * b + 3] && colors[4 * c + 3]) indices.push(a, b, c);
+  }
+  geo.setIndex(indices);
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+  geo.computeVertexNormals();
+  return geo;
 }
 
 export class ScalpSystem {
   constructor() {
     this.group = new THREE.Group();
 
-    const segX = 104;
-    const segZ = 104;
-    const geo = new THREE.PlaneGeometry(SCALP_SPAN_X, SCALP_SPAN_Z, segX, segZ);
-    geo.rotateX(-Math.PI / 2);
-
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      const z = pos.getZ(i);
-      pos.setY(i, getScalpHeight(x, z));
-    }
-    geo.computeVertexNormals();
-
-    this.texSize = 1536;
+    this.texSize = 1;
     this.baseCanvas = document.createElement('canvas');
     this.stateCanvas = document.createElement('canvas');
     this.poreOverlayCanvas = document.createElement('canvas');
@@ -159,16 +314,15 @@ export class ScalpSystem {
     this.roughTex.anisotropy = 8;
 
     this.bumpTex = createMicroBumpTexture();
-    this.alphaTex = createCrownAlphaTexture();
 
     this.material = new THREE.MeshPhysicalMaterial({
       map: this.diffTex,
       roughnessMap: this.roughTex,
-      alphaMap: this.alphaTex,
-      alphaTest: 0.04,
+      vertexColors: true,
+      alphaTest: 0.015,
       transparent: true,
       bumpMap: this.bumpTex,
-      bumpScale: 0.026,
+      bumpScale: 0.012,
       roughness: 1.0,
       metalness: 0.0,
       clearcoat: 0.28,
@@ -177,7 +331,16 @@ export class ScalpSystem {
       sheenRoughness: 0.65,
     });
 
-    this.mesh = new THREE.Mesh(geo, this.material);
+    this.mesh = new THREE.Mesh(makeSurface(), this.material);
+    this.mesh.renderOrder = -2;
+    this.mesh.raycast = function (raycaster, hits) {
+      const first = hits.length;
+      THREE.Mesh.prototype.raycast.call(this, raycaster, hits);
+      for (let i = hits.length - 1; i >= first; i--) {
+        const { x, z } = hits[i].point;
+        if (crownWeight(x, z) < 0.12) hits.splice(i, 1);
+      }
+    };
     this.mesh.receiveShadow = true;
     this.mesh.name = 'scalp-mesh';
     this.group.add(this.mesh);
@@ -187,6 +350,13 @@ export class ScalpSystem {
     this._dirtyDiff = false;
     this._dirtyRough = false;
     this._lastUpload = 0;
+  }
+
+  fitToHead(geometry) {
+    crown = rasterizeCrown(geometry);
+    this.mesh.geometry.dispose();
+    this.mesh.geometry = makeSurface();
+    this.group.add(createShortHair(geometry));
   }
 
   _setCanvasSizes(size) {
@@ -201,7 +371,7 @@ export class ScalpSystem {
       c.width = size;
       c.height = size;
     }
-    this.baseCtx = this.baseCanvas.getContext('2d');
+    this.baseCtx = this.baseCanvas.getContext('2d', { willReadFrequently: true });
     this.stateCtx = this.stateCanvas.getContext('2d');
     this.poreCtx = this.poreOverlayCanvas.getContext('2d');
     this.diffCtx = this.diffCanvas.getContext('2d');
@@ -222,6 +392,8 @@ export class ScalpSystem {
     const isMobile = typeof window !== 'undefined' && (window.innerWidth < 768 || (navigator.maxTouchPoints || 0) > 0);
     const targetSize = settings.quality === 'light' ? 768 : isMobile ? 1024 : 1536;
     if (this.texSize !== targetSize) {
+      this.diffTex.dispose();
+      this.roughTex.dispose();
       this._setCanvasSizes(targetSize);
     }
 
@@ -233,6 +405,8 @@ export class ScalpSystem {
 
     // 1. Base dermal tone + mottled capillary/warmth variation
     bctx.fillStyle = preset.skinTint;
+    bctx.fillRect(0, 0, s, s);
+    bctx.fillStyle = 'rgba(188,119,86,0.33)';
     bctx.fillRect(0, 0, s, s);
 
     for (let i = 0; i < 220; i++) {
@@ -262,10 +436,10 @@ export class ScalpSystem {
         const idx = (py * s + px) * 4;
 
         // Soft ambient darkening under hair roots flanking the parting corridor
-        if (absDx > hw * 0.72) {
-          const t = THREE.MathUtils.clamp((absDx - hw * 0.72) / (hw * 1.15), 0, 1);
+        if (absDx > hw * 0.45) {
+          const t = THREE.MathUtils.clamp((absDx - hw * 0.45) / (hw * 0.98), 0, 1);
           const smooth = t * t * (3 - 2 * t);
-          const ao = 1.0 - smooth * 0.78;
+          const ao = 1.0 - smooth * 0.92;
           data[idx] = Math.round(data[idx] * ao + 28 * (1 - ao));
           data[idx + 1] = Math.round(data[idx + 1] * ao + 19 * (1 - ao));
           data[idx + 2] = Math.round(data[idx + 2] * ao + 15 * (1 - ao));
@@ -279,6 +453,24 @@ export class ScalpSystem {
       }
     }
     bctx.putImageData(img, 0, 0);
+
+    // A low-contrast underlayer breaks up gaps between the ribbons, even
+    // when the device pixel ratio is reduced and a strand becomes subpixel.
+    bctx.save();
+    bctx.translate(s / 2, s / 2);
+    bctx.scale(s / SCALP_SPAN_X, s / SCALP_SPAN_Z);
+    for (let i = 0; i < 1900; i++) {
+      const z = (Math.random() - 0.5) * 11.6;
+      const side = i % 2 ? 1 : -1;
+      const x = partCenterX(z) + side * partHalfWidth(z) * (0.72 + Math.random() * 0.65);
+      bctx.strokeStyle = i % 3 ? 'rgba(23,14,11,0.30)' : 'rgba(101,68,50,0.20)';
+      bctx.lineWidth = 0.011 + Math.random() * 0.025;
+      bctx.beginPath();
+      bctx.moveTo(x, z);
+      bctx.quadraticCurveTo(x + side * 1.9, z + Math.sin(z * 1.24) * 0.25, x + side * 4.6, z * 0.70 - Math.random() * 0.9);
+      bctx.stroke();
+    }
+    bctx.restore();
 
     // 2. Clear dynamic state layer (redness + plaque shadows)
     sctx.clearRect(0, 0, s, s);
@@ -314,13 +506,19 @@ export class ScalpSystem {
 
     // 4. Roughness map: oily sebum sheen concentrated along parting & hair roots
     const oil = settings.oilSheen;
-    const baseRough = Math.round(THREE.MathUtils.lerp(222, 74, oil));
-    rctx.fillStyle = `rgb(${baseRough},${baseRough},${baseRough})`;
+    const baseRough = Math.round(THREE.MathUtils.lerp(218, 99, oil));
+    const oilBand = rctx.createLinearGradient(0, 0, s, 0);
+    const center = `rgb(${baseRough},${baseRough},${baseRough})`;
+    oilBand.addColorStop(0.32, '#c5c5c5');
+    oilBand.addColorStop(0.44, center);
+    oilBand.addColorStop(0.56, center);
+    oilBand.addColorStop(0.68, '#c5c5c5');
+    rctx.fillStyle = oilBand;
     rctx.fillRect(0, 0, s, s);
 
     for (let i = 0; i < 120; i++) {
       const wz = (Math.random() - 0.5) * 12.6;
-      const wx = partCenterX(wz) + (Math.random() - 0.5) * 3.2;
+      const wx = partCenterX(wz) + (Math.random() - 0.5) * 1.58;
       const { u, v } = worldToUV(wx, wz);
       const px = u * s;
       const py = v * s;
@@ -334,8 +532,7 @@ export class ScalpSystem {
     }
 
     this._compositeDiffuse();
-    this.material.clearcoat = 0.14 + oil * 0.46;
-    this.material.clearcoatRoughness = Math.max(0.16, 0.52 - oil * 0.28);
+    this.applyVisualSettings(settings);
     this.diffTex.needsUpdate = true;
     this.roughTex.needsUpdate = true;
   }
@@ -432,8 +629,8 @@ export class ScalpSystem {
 
   applyVisualSettings(settings) {
     this._settings = settings;
-    this.material.clearcoat = 0.12 + settings.oilSheen * 0.48;
-    this.material.clearcoatRoughness = Math.max(0.15, 0.54 - settings.oilSheen * 0.32);
+    this.material.clearcoat = 0.045 + settings.oilSheen * 0.13;
+    this.material.clearcoatRoughness = 0.56 - settings.oilSheen * 0.18;
   }
 
   flush(nowMs, force = false) {

@@ -1,3 +1,18 @@
+// Band centre, Q, duration (s), minimum gap (ms), end/start frequency ratio.
+const SURFACES = {
+  comb:     [2980, 2.6, 0.058, 40, 0.64],
+  scraper:  [1820, 1.8, 0.095, 52, 1.35],
+  extractor:[1100, 2.0, 0.052, 62, 0.52],
+  tweezers: [3310, 3.6, 0.040, 58, 0.52],
+  strip:    [1470, 1.3, 0.070, 42, 1.75],
+  tissue:   [ 920, 0.7, 0.165, 92, 1.28],
+  towel:    [1220, 0.6, 0.300, 98, 0.44],
+  brush:    [2450, 0.8, 0.130, 74, 0.73],
+  vacuum:   [ 630, 2.2, 0.085, 70, 2.20],
+  mask:     [ 670, 1.4, 0.145, 88, 1.46],
+  massager: [ 480, 1.1, 0.105, 65, 0.72],
+};
+
 export class SoundEngine {
   constructor() {
     this.ctx = null;
@@ -10,14 +25,23 @@ export class SoundEngine {
     this._steamGain = null;
     this._vacNode = null;
     this._vacGain = null;
-    this._lastScrapeAt = 0;
+    this._lastScrapeAt = -Infinity;
+    this._lastPopAt = -Infinity;
+    this._steamWanted = false;
   }
 
   unlock() {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
+      try {
+        this.ctx = new AudioCtx();
+      } catch {
+        return;
+      }
+      this.ctx.onstatechange = () => {
+        if (this.ctx.state === 'running' && this._steamWanted) this.startSteam();
+      };
       this.master = this.ctx.createGain();
       this.master.gain.value = this.enabled ? this.volume : 0;
       this.master.connect(this.ctx.destination);
@@ -53,6 +77,7 @@ export class SoundEngine {
     if (style) this.style = style;
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(this.enabled ? this.volume : 0, this.ctx.currentTime, 0.03);
+      if (this._steamWanted && this.enabled && !this._steamNode) this.startSteam();
     }
   }
 
@@ -61,6 +86,7 @@ export class SoundEngine {
   }
 
   startSteam() {
+    this._steamWanted = true;
     this.unlock();
     if (!this._canPlay() || this._steamNode) return;
     const src = this.ctx.createBufferSource();
@@ -80,87 +106,103 @@ export class SoundEngine {
   }
 
   stopSteam() {
+    this._steamWanted = false;
     if (this._steamNode && this.ctx) {
       const g = this._steamGain;
       const n = this._steamNode;
-      g.gain.linearRampToValueAtTime(0.0001, this.ctx.currentTime + 0.25);
-      setTimeout(() => {
-        try { n.stop(); } catch {}
-      }, 280);
+      g.gain.cancelScheduledValues(this.ctx.currentTime);
+      g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.055);
+      n.stop(this.ctx.currentTime + 0.28);
       this._steamNode = null;
       this._steamGain = null;
     }
   }
 
-  playScrapeTick(intensity = 0.5, tool = 'comb') {
-    if (!this._canPlay()) return;
-    const now = performance.now();
-    if (now - this._lastScrapeAt < 38) return;
-    this._lastScrapeAt = now;
-
-    const t = this.ctx.currentTime;
+  _noise(freq, q, duration, level, endRatio, delay = 0) {
+    const t = this.ctx.currentTime + delay;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    const baseFreq = tool === 'comb' ? 2800 : tool === 'scraper' ? 2100 : 1200;
-    filter.frequency.value = baseFreq * (this.style === 'soft' ? 0.72 : 1.0) + Math.random() * 550;
-    filter.Q.value = tool === 'comb' ? 2.4 : 1.5;
+    const soft = this.style === 'soft';
+    const start = freq * (soft ? 0.68 : 1) * (0.88 + Math.random() * 0.24);
+    filter.frequency.setValueAtTime(start, t);
+    filter.frequency.exponentialRampToValueAtTime(start * endRatio, t + duration);
+    filter.Q.value = q;
 
     const gain = this.ctx.createGain();
-    const peak = Math.min(0.22, 0.05 + intensity * 0.14);
+    const peak = level * (soft ? 0.74 : 1);
     gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(peak, t + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+    gain.gain.linearRampToValueAtTime(peak, t + duration * (soft ? 0.28 : 0.14));
+    gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
 
     src.connect(filter).connect(gain).connect(this.master);
-    src.start(t, Math.random() * 1.2, 0.09);
+    src.start(t, Math.random() * 1.2, duration);
   }
 
-  playPop(intact = true) {
-    if (!this._canPlay()) return;
-    const t = this.ctx.currentTime;
+  _tone(start, end, duration, level, delay = 0) {
+    const soft = this.style === 'soft';
+    const t = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = intact ? 'triangle' : 'sawtooth';
-    osc.frequency.setValueAtTime(intact ? 520 : 280, t);
-    osc.frequency.exponentialRampToValueAtTime(intact ? 960 : 140, t + 0.07);
-    gain.gain.setValueAtTime(intact ? 0.16 : 0.11, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+    osc.frequency.setValueAtTime(start, t);
+    osc.frequency.exponentialRampToValueAtTime(end, t + duration * 0.8);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(level * (soft ? 0.62 : 1), t + (soft ? 0.008 : 0.003));
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
     osc.connect(gain).connect(this.master);
     osc.start(t);
-    osc.stop(t + 0.09);
+    osc.stop(t + duration);
+  }
+
+  playScrapeTick(intensity = 0.5, tool = 'comb') {
+    if (!this._canPlay()) return;
+    const [freq, q, duration, gap, ratio] = SURFACES[tool] || SURFACES.brush;
+    const now = performance.now();
+    if (now - this._lastScrapeAt < gap) return;
+    this._lastScrapeAt = now;
+    const level = 0.065 + 0.14 * Math.min(1, Math.max(0, intensity));
+    this._noise(freq, q, duration, level, ratio);
+    if (tool === 'strip') {
+      this._noise(3450, 2.4, 0.024, level * 0.78, 0.42, 0.009 + Math.random() * 0.018);
+    } else if (tool === 'comb') {
+      this._noise(2140, 3.1, 0.032, level * 0.7, 0.74, 0.015);
+    } else if (tool === 'extractor' && intensity > 0.5) {
+      this._tone(320, 630, 0.054, 0.046);
+    }
+  }
+
+  playPop(intact = true, tool = 'extractor') {
+    const now = performance.now();
+    if (!this._canPlay() || now - this._lastPopAt < 48) return;
+    this._lastPopAt = now;
+    if (!intact) {
+      this._noise(3670, 1.4, 0.048, 0.22, 0.34);
+      this._noise(1600, 1.1, 0.064, 0.13, 0.65, 0.022);
+      return;
+    }
+    const metallic = tool === 'tweezers';
+    this._noise(metallic ? 3800 : 1450, 1.6, 0.043, 0.15, 0.45);
+    this._tone(205, 102, 0.09, 0.075);
+    this._tone(metallic ? 730 : 420, metallic ? 1120 : 860, 0.075, 0.095, 0.01);
   }
 
   playClick() {
-    if (!this._canPlay()) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1400, t);
-    osc.frequency.exponentialRampToValueAtTime(420, t + 0.03);
-    gain.gain.setValueAtTime(0.09, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
-    osc.connect(gain).connect(this.master);
-    osc.start(t);
-    osc.stop(t + 0.04);
+    if (this._canPlay()) this._tone(1220, 450, 0.042, 0.073);
   }
 
   playDroplet() {
     if (!this._canPlay()) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(420, t);
-    osc.frequency.exponentialRampToValueAtTime(760, t + 0.09);
-    gain.gain.setValueAtTime(0.12, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-    osc.connect(gain).connect(this.master);
-    osc.start(t);
-    osc.stop(t + 0.13);
+    this._noise(970, 1.1, 0.085, 0.08, 1.5);
+    this._tone(390 + Math.random() * 90, 930, 0.14, 0.095);
+  }
+
+  playFinish() {
+    if (!this._canPlay()) return;
+    this._tone(523, 523, 0.32, 0.068);
+    this._tone(784, 784, 0.42, 0.056, 0.085);
+    this._tone(1046, 1046, 0.45, 0.04, 0.18);
   }
 
   setVacuumActive(active, level = 1) {
@@ -168,8 +210,9 @@ export class SoundEngine {
       if (this._vacNode && this.ctx) {
         const g = this._vacGain;
         const n = this._vacNode;
-        g.gain.linearRampToValueAtTime(0.0001, this.ctx.currentTime + 0.12);
-        setTimeout(() => { try { n.stop(); } catch {} }, 150);
+        g.gain.cancelScheduledValues(this.ctx.currentTime);
+        g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.025);
+        n.stop(this.ctx.currentTime + 0.15);
         this._vacNode = null;
         this._vacGain = null;
       }
@@ -181,10 +224,11 @@ export class SoundEngine {
       src.loop = true;
       const filter = this.ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.value = 340 + level * 140;
+      filter.frequency.value = (340 + level * 140) * (this.style === 'soft' ? 0.72 : 1);
       filter.Q.value = 1.8;
       const gain = this.ctx.createGain();
-      gain.gain.value = 0.06 + level * 0.035;
+      gain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.06 + level * 0.035, this.ctx.currentTime + 0.08);
       src.connect(filter).connect(gain).connect(this.master);
       src.start();
       this._vacNode = src;

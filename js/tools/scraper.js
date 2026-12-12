@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three.module.min.js';
+import { ResidueLayer } from '../flakes.js';
 
 export class ScraperTool {
   constructor() {
@@ -47,14 +48,14 @@ export class ScraperTool {
     const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.30, 1.95, 24), bodyMat);
     handle.scale.set(1.28, 1.0, 0.62);
     handle.position.set(0, 1.78, 0.31);
-    handle.rotation.x = -0.22;
+    handle.rotation.x = 0.22;
     handle.castShadow = true;
     this.model.add(handle);
 
     const endCap = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 12), collarMat);
     endCap.scale.set(1.25, 0.55, 0.62);
     endCap.position.set(0, 2.73, 0.52);
-    endCap.rotation.x = -0.22;
+    endCap.rotation.x = 0.22;
     this.model.add(endCap);
 
     // Recessed glowing cyan LED ring for ultrasonic Vibe mode
@@ -67,7 +68,7 @@ export class ScraperTool {
     this.led = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.27, 0.07, 24), this.ledMat);
     this.led.scale.set(1.28, 1.0, 0.64);
     this.led.position.set(0, 1.08, 0.16);
-    this.led.rotation.x = -0.22;
+    this.led.rotation.x = 0.22;
     this.model.add(this.led);
 
     // Fine sparkling mist spray particles for Vibe mode
@@ -95,49 +96,21 @@ export class ScraperTool {
     }
 
     // Mounded pale-yellow waxy sebum paste + curled flakes along the steel blade bevel
-    this.residueGroup = new THREE.Group();
-    this.model.add(this.residueGroup);
-    this.collected = [];
-    this._moundGeo = new THREE.IcosahedronGeometry(0.034, 1);
+    this.residue = new ResidueLayer(false);
+    this.model.add(this.residue.mesh);
     this._vibePhase = 0;
   }
 
   addResidue(items) {
-    for (const it of items) {
-      if (this.collected.length >= 180) {
-        this.collected.push({ ...it });
-        continue;
-      }
-      const isWaxy = it.kind !== 'fine';
-      const mat = new THREE.MeshPhysicalMaterial({
-        color: it.colorHex || (isWaxy ? 0xf2dca4 : 0xf9f5ea),
-        roughness: isWaxy ? 0.34 : 0.76,
-        clearcoat: isWaxy ? 0.25 : 0,
-      });
-      const m = new THREE.Mesh(this._moundGeo, mat);
-      const bx = (Math.random() - 0.5) * 1.3;
-      const by = 0.06 + Math.random() * 0.24;
-      const bz = 0.042 + Math.random() * 0.055;
-      const s = it.kind === 'plaque' ? 1.65 : isWaxy ? 1.15 : 0.72;
-      m.position.set(bx, by, bz);
-      m.scale.set(s * 1.15, s * 0.42, s * 0.8);
-      m.rotation.set(Math.random() * 2, Math.random() * 3, Math.random() * 2);
-      this.residueGroup.add(m);
-      this.collected.push({ ...it, mesh: m });
-    }
+    this.residue.add(items);
   }
 
   getResidueCount() {
-    return this.collected.length;
+    return this.residue.count;
   }
 
   clearResidue() {
-    while (this.residueGroup.children.length > 0) {
-      const m = this.residueGroup.children[0];
-      this.residueGroup.remove(m);
-      m.material.dispose();
-    }
-    this.collected = [];
+    this.residue.clear();
   }
 
   createWipeTrophy() {
@@ -148,30 +121,17 @@ export class ScraperTool {
     tissue.rotation.x = -Math.PI / 2;
     g.add(tissue);
 
-    const mats = [tissueMat];
-    const count = Math.min(200, this.collected.length);
-    for (let i = 0; i < count; i++) {
-      const src = this.collected[i];
-      const col = src ? src.colorHex : 0xf2dca4;
-      const fMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.48 });
-      mats.push(fMat);
-      const m = new THREE.Mesh(this._moundGeo, fMat);
-      const spread = (Math.random() - 0.5) * 1.85;
-      const lineY = (Math.random() - 0.5) * 0.48;
-      const s = src && src.kind === 'plaque' ? 1.75 : 0.92;
-      m.position.set(spread, 0.03 + Math.random() * 0.035, lineY);
-      m.scale.set(s * 1.15, s * 0.34, s);
-      g.add(m);
-    }
+    const batch = this.residue.scatterOnCloth(g);
     g.userData.dispose = () => {
       tissueGeo.dispose();
-      for (const mat of mats) mat.dispose();
+      tissueMat.dispose();
+      batch?.dispose();
     };
     return g;
   }
 
   createInspectClone() {
-    return this.model.clone();
+    return this.residue.cloneTool(this.model);
   }
 
   setAt(pos, normal, pressed, vibeEnabled, dt = 0.016) {
@@ -189,19 +149,17 @@ export class ScraperTool {
       this.model.position.x = 0;
     }
 
+    this.residue.update();
+    this.mistGroup.visible = pressed && vibeEnabled;
+    if (!this.mistGroup.visible) return;
     for (const p of this.mists) {
-      if (pressed && vibeEnabled) {
-        p.t += dt * 2.8;
-        if (p.t > 1) p.t = 0;
-        p.mesh.position.set(
-          p.vx * p.t * 0.6,
-          0.12 + p.vy * p.t * 0.6,
-          p.vz * p.t * 0.6
-        );
-        p.mat.opacity = Math.sin(p.t * Math.PI) * 0.48;
-      } else {
-        p.mat.opacity = 0;
-      }
+      p.t = (p.t + dt * 2.8) % 1;
+      p.mesh.position.set(
+        p.vx * p.t * 0.6,
+        0.12 + p.vy * p.t * 0.6,
+        p.vz * p.t * 0.6
+      );
+      p.mat.opacity = Math.sin(p.t * Math.PI) * 0.48;
     }
   }
 }

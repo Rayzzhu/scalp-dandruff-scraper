@@ -81,7 +81,10 @@ async function loadGlbGeometry(url) {
   if (indices) {
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
   }
-  geo.computeVertexNormals();
+  // The scan already contains continuous normals across UV seams.
+  const normals = parseGlbAccessor(json, bin, prim.attributes.NORMAL);
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  shadeCreases(geo);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
@@ -96,16 +99,113 @@ function loadImage(url) {
   });
 }
 
+// Estimate local occlusion from the one-ring curvature, once per scan.
+// Concave folds retain a little warm bounce, even in the key light's shadow.
+function shadeCreases(geo) {
+  const { position, normal } = geo.attributes;
+  const idx = geo.index.array;
+  const curvature = new Float32Array(position.count);
+  const weights = new Float32Array(position.count);
+  const a = new THREE.Vector3(), n = new THREE.Vector3(), d = new THREE.Vector3();
+  for (let k = 0; k < idx.length; k += 3) {
+    for (let j = 0; j < 3; j++) {
+      const i = idx[k + j];
+      a.fromBufferAttribute(position, i);
+      n.fromBufferAttribute(normal, i);
+      d.fromBufferAttribute(position, idx[k + (j + 1) % 3]).sub(a);
+      curvature[i] += n.dot(d.normalize());
+      weights[i]++;
+    }
+  }
+  const colors = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) {
+    const fold = THREE.MathUtils.smoothstep(curvature[i] / (weights[i] || 1), 0.012, 0.26);
+    const underNose = Math.exp(-((position.getX(i) / 1.1) ** 2 + ((position.getY(i) + 9.04) / 0.42) ** 2));
+    // The alar cavities in this scan are shallow. Restrict the additional
+    // occlusion to their inner walls, behind the projecting rim.
+    const x = Math.abs(position.getX(i) + 0.06);
+    const y = position.getY(i), z = position.getZ(i);
+    const wall = 1 - THREE.MathUtils.smoothstep(z, 7.91, 8.20);
+    const nasal = Math.exp(-(((x - 0.55) / 0.37) ** 2 + ((y + 8.86) / 0.25) ** 2));
+    const cavity = wall * THREE.MathUtils.smoothstep(z, 7.32, 7.69) * THREE.MathUtils.smoothstep(nasal, 0.075, 0.72);
+    const occlusion = Math.min(0.74, 0.44 * fold + 0.4 * underNose * Math.max(0, -normal.getY(i)));
+    const shade = (1 - occlusion) * (1 - cavity * 0.97);
+    colors.set([shade * (1 + 0.16 * occlusion), shade, shade], i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+
+// A tile of shallow, irregular pits. RG stores tangent slopes, B diffuse
+// variation and A roughness. Mips filter the detail as the head turns.
+function skinDetail() {
+  const size = 256, mask = size - 1;
+  const height = new Float32Array(size * size);
+  const data = new Uint8Array(size * size * 4);
+  const at = (x, y) => (y & mask) * size + (x & mask);
+  for (let i = 0; i < height.length; i++) height[i] = (Math.random() - 0.5) * 0.3;
+  for (let i = 0; i < 970; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    const r = 0.65 + Math.random() * 1.35;
+    for (let j = -4; j <= 4; j++) for (let k = -4; k <= 4; k++) {
+      const dx = Math.floor(x) + j, dy = Math.floor(y) + k;
+      const t = ((dx - x) ** 2 + (dy - y) ** 2 * 0.75) / (r * r);
+      height[at(dx, dy)] += 0.25 * Math.exp(-t * 0.3) - 1.1 * Math.exp(-t);
+    }
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = at(x, y);
+    data[4 * i] = 128 + THREE.MathUtils.clamp((height[at(x - 1, y)] - height[at(x + 1, y)]) * 88, -127, 127);
+    data[4 * i + 1] = 128 + THREE.MathUtils.clamp((height[at(x, y - 1)] - height[at(x, y + 1)]) * 88, -127, 127);
+    data[4 * i + 2] = THREE.MathUtils.clamp(134 + 107 * height[i], 0, 255);
+    data[4 * i + 3] = Math.random() * 255;
+  }
+  const tex = new THREE.DataTexture(data, size, size);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function addSkinLighting(material) {
+  const detail = skinDetail();
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.skinDetail = { value: detail };
+    // Wrap diffuse only. Keep the specular lobe tied to the true surface normal.
+    const lighting = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
+      'reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );',
+      `vec3 wrap = vec3(0.28, 0.15, 0.10);
+       vec3 scattered = saturate((dot(geometryNormal, directLight.direction) + wrap) / (1.0 + wrap));
+       reflectedLight.directDiffuse += mix(irradiance, directLight.color * scattered, 0.52) * BRDF_Lambert(material.diffuseColor);`
+    );
+    shader.fragmentShader = 'uniform sampler2D skinDetail;\n' + shader.fragmentShader
+      .replace('#include <lights_physical_pars_fragment>', lighting)
+      .replace('#include <normal_fragment_maps>', `
+        vec4 detail = texture2D(skinDetail, vNormalMapUv * 21.0);
+        vec3 scan = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+        scan.xy = scan.xy * normalScale + (detail.rg - 0.5) * 0.34;
+        normal = normalize(tbn * scan);
+        diffuseColor.rgb *= 0.84 + detail.b * 0.31;
+        roughnessFactor = clamp(roughnessFactor + (detail.a - 0.5) * 0.13, 0.29, 0.93);`)
+      .replace('#include <aomap_fragment>', `
+        #include <aomap_fragment>
+        float cavity = smoothstep(0.0, 0.62, vColor.g);
+        reflectedLight.directSpecular *= cavity;
+        reflectedLight.indirectSpecular *= cavity;`);
+  };
+  material.customProgramCacheKey = () => 'skin-wrap-r170';
+}
+
 export class FaceSystem {
   constructor() {
     this.group = new THREE.Group();
     this.ready = false;
     this._loadPromise = null;
 
-    this.texSize = 1536;
+    this.texSize = 1024;
     this.baseCanvas = document.createElement('canvas');
     this.stateCanvas = document.createElement('canvas');
-    this.poreOverlayCanvas = document.createElement('canvas');
     this.diffCanvas = document.createElement('canvas');
     this.roughCanvas = document.createElement('canvas');
     this._setCanvasSizes(this.texSize);
@@ -123,29 +223,24 @@ export class FaceSystem {
     this.material = new THREE.MeshPhysicalMaterial({
       map: this.diffTex,
       roughnessMap: this.roughTex,
-      normalScale: new THREE.Vector2(1.48, 1.48),
-      envMapIntensity: 0.45,
-      roughness: 1.0,
-      metalness: 0.0,
-      clearcoat: 0.22,
-      clearcoatRoughness: 0.24,
-      sheen: 0.14,
-      sheenRoughness: 0.58,
-      sheenColor: new THREE.Color(0xffdfca),
+      vertexColors: true,
+      normalScale: new THREE.Vector2(0.88, 0.88),
+      envMapIntensity: 0.31,
+      roughness: 1,
+      metalness: 0,
+      specularIntensity: 0.62,
     });
+    addSkinLighting(this.material);
 
     // Placeholder micro-sphere while GLB resolves (replaced cleanly once loaded)
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), this.material);
+    this.mesh.visible = false;
     this.mesh.name = 'face-mesh';
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = true;
     this.group.add(this.mesh);
 
     this._grid = null;
-    this._ray = new THREE.Raycaster();
-    this._rayOrigin = new THREE.Vector3();
-    this._rayDir = new THREE.Vector3(0, 0, -1);
-
     this._preset = null;
     this._settings = null;
     this._dirtyDiff = false;
@@ -171,107 +266,79 @@ export class FaceSystem {
 
       if (this.mesh.geometry) this.mesh.geometry.dispose();
       this.mesh.geometry = geo;
+      this.mesh.visible = true;
       this.mesh.updateMatrixWorld(true);
 
       this._buildSurfaceGrid();
+      this._addLashes();
       this.ready = true;
     })();
     return this._loadPromise;
   }
 
-  _buildSurfaceGrid() {
-    const count = GRID_N * GRID_N;
-    const grid = new Array(count);
-    const prevSide = this.material.side;
-    this.material.side = THREE.DoubleSide;
+  // Bin front-facing triangles by projected XY bounds. Each lookup only
+  // tests the triangles crossing one cell, without quantizing positions.
+  _cellX(x) {
+    return THREE.MathUtils.clamp(Math.floor((x - GRID_MIN_X) * GRID_N / (GRID_MAX_X - GRID_MIN_X)), 0, GRID_N - 1);
+  }
 
-    for (let j = 0; j < GRID_N; j++) {
-      const fy = j / (GRID_N - 1);
-      const y = THREE.MathUtils.lerp(GRID_MIN_Y, GRID_MAX_Y, fy);
-      for (let i = 0; i < GRID_N; i++) {
-        const fx = i / (GRID_N - 1);
-        const x = THREE.MathUtils.lerp(GRID_MIN_X, GRID_MAX_X, fx);
-        const hit = this.sampleSurfacePoint(x, y);
-        grid[j * GRID_N + i] = hit || null;
+  _cellY(y) {
+    return THREE.MathUtils.clamp(Math.floor((y - GRID_MIN_Y) * GRID_N / (GRID_MAX_Y - GRID_MIN_Y)), 0, GRID_N - 1);
+  }
+
+  _buildSurfaceGrid() {
+    const geo = this.mesh.geometry;
+    const idx = geo.index.array;
+    const p = geo.attributes.position;
+    const grid = Array.from({ length: GRID_N * GRID_N }, () => []);
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+      const ax = p.getX(a), ay = p.getY(a);
+      const bx = p.getX(b), by = p.getY(b);
+      const cx = p.getX(c), cy = p.getY(c);
+      const det = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      if (det <= 1e-9 || Math.max(p.getZ(a), p.getZ(b), p.getZ(c)) < 0) continue;
+      const left = Math.min(ax, bx, cx), right = Math.max(ax, bx, cx);
+      const top = Math.max(ay, by, cy), bottom = Math.min(ay, by, cy);
+      if (right < GRID_MIN_X || left > GRID_MAX_X || top < GRID_MIN_Y || bottom > GRID_MAX_Y) continue;
+      const tri = { a, b, c, ax, ay, bx: (bx-ax)/det, by: (by-ay)/det, cx: (cx-ax)/det, cy: (cy-ay)/det };
+      const x1 = this._cellX(right), y1 = this._cellY(top);
+      for (let y = this._cellY(bottom); y <= y1; y++) {
+        for (let x = this._cellX(left); x <= x1; x++) grid[y * GRID_N + x].push(tri);
       }
     }
-    this.material.side = prevSide;
     this._grid = grid;
   }
 
   sampleSurfacePoint(x, y) {
-    if (!this.mesh || !this.mesh.geometry) return null;
-    this._rayOrigin.set(x, y, 16);
-    this._ray.set(this._rayOrigin, this._rayDir);
-    const hits = this._ray.intersectObject(this.mesh, false);
-    if (hits.length === 0) return null;
-    const h = hits[0];
-    const normal = h.face ? h.face.normal.clone() : new THREE.Vector3(0, 0, 1);
-    normal.normalize();
-    // Skip grazing undercuts/back-faces
-    if (normal.z < 0.08) return null;
+    if (!this._grid || x < GRID_MIN_X || x > GRID_MAX_X || y < GRID_MIN_Y || y > GRID_MAX_Y) return null;
+    const cell = this._grid[this._cellY(y) * GRID_N + this._cellX(x)];
+    const { position, normal, uv } = this.mesh.geometry.attributes;
+    let z = -Infinity, tri, u, v;
+    for (const t of cell) {
+      const dx = x - t.ax, dy = y - t.ay;
+      const s = dx * t.cy - dy * t.cx, r = dy * t.bx - dx * t.by;
+      if (s < -1e-6 || r < -1e-6 || s + r > 1.000001) continue;
+      const depth = (1 - s - r) * position.getZ(t.a) + s * position.getZ(t.b) + r * position.getZ(t.c);
+      if (depth > z) { z = depth; tri = t; u = s; v = r; }
+    }
+    if (!tri) return null;
+    const { a, b, c } = tri;
+    const sample = (attr, k) => {
+      const d = attr.array, n = attr.itemSize;
+      return (1-u-v) * d[a*n+k] + u * d[b*n+k] + v * d[c*n+k];
+    };
     return {
-      point: h.point.clone(),
-      normal,
-      uv: h.uv ? h.uv.clone() : new THREE.Vector2(0.5, 0.5),
+      point: new THREE.Vector3(x, y, z),
+      normal: new THREE.Vector3(sample(normal, 0), sample(normal, 1), sample(normal, 2)).normalize(),
+      uv: new THREE.Vector2(sample(uv, 0), sample(uv, 1)),
     };
   }
 
   getFaceSurface(x, y) {
-    if (!this._grid) {
-      return {
-        x,
-        y,
-        z: 6.8,
-        normal: new THREE.Vector3(0, 0, 1),
-        uv: new THREE.Vector2(0.5, 0.5),
-        valid: false,
-      };
-    }
-    const u = THREE.MathUtils.clamp((x - GRID_MIN_X) / (GRID_MAX_X - GRID_MIN_X), 0, 1) * (GRID_N - 1);
-    const v = THREE.MathUtils.clamp((y - GRID_MIN_Y) / (GRID_MAX_Y - GRID_MIN_Y), 0, 1) * (GRID_N - 1);
-    const ix = Math.min(GRID_N - 2, Math.floor(u));
-    const iy = Math.min(GRID_N - 2, Math.floor(v));
-    const tx = u - ix;
-    const ty = v - iy;
-
-    const c00 = this._grid[iy * GRID_N + ix];
-    const c10 = this._grid[iy * GRID_N + ix + 1];
-    const c01 = this._grid[(iy + 1) * GRID_N + ix];
-    const c11 = this._grid[(iy + 1) * GRID_N + ix + 1];
-    const samples = [
-      [c00, (1 - tx) * (1 - ty)],
-      [c10, tx * (1 - ty)],
-      [c01, (1 - tx) * ty],
-      [c11, tx * ty],
-    ].filter(([c]) => c !== null);
-
-    if (samples.length === 0) {
-      return {
-        x,
-        y,
-        z: 5.5,
-        normal: new THREE.Vector3(0, 0, 1),
-        uv: new THREE.Vector2(0.5, 0.5),
-        valid: false,
-      };
-    }
-
-    let z = 0;
-    let wSum = 0;
-    const n = new THREE.Vector3();
-    const uv = new THREE.Vector2();
-    for (const [c, w] of samples) {
-      const ww = Math.max(0.001, w);
-      z += c.point.z * ww;
-      n.addScaledVector(c.normal, ww);
-      uv.addScaledVector(c.uv, ww);
-      wSum += ww;
-    }
-    z /= wSum;
-    n.normalize();
-    uv.multiplyScalar(1 / wSum);
-    return { x, y, z, normal: n, uv, valid: true };
+    const hit = this.sampleSurfacePoint(x, y);
+    if (hit) return { x, y, z: hit.point.z, normal: hit.normal, uv: hit.uv, valid: true };
+    return { x, y, z: 6.8, normal: new THREE.Vector3(0, 0, 1), uv: new THREE.Vector2(0.5, 0.5), valid: false };
   }
 
   projectToFace(x, y, offset = 0, out = new THREE.Vector3()) {
@@ -280,12 +347,58 @@ export class FaceSystem {
     return out;
   }
 
+  _addLashes() {
+    // Follow the actual fold in the scanned closed lids. One tapered ribbon
+    // per lash, batched for both eyes, including the sparse inner corners.
+    const positions = [], colors = [], indices = [];
+    for (const side of [-1, 1]) {
+      const start = side < 0 ? 1.32 : 1.13;
+      for (let i = 0; i < 98; i++) {
+        const u = (i + Math.random() * 0.8) / 98;
+        const x = side * (start + u * 1.86);
+        let base, slope = -Infinity;
+        for (let j = 0; j <= 24; j++) {
+          const y = -6.25 - j * 0.02;
+          const upper = this.sampleSurfacePoint(x, y);
+          const lower = this.sampleSurfacePoint(x, y - 0.065);
+          const dz = upper.point.z - lower.point.z;
+          if (dz > slope) { slope = dz; base = upper.point; }
+        }
+        if (slope < 0.04) continue;
+        const size = Math.sin(Math.PI * u) ** 0.5;
+        const length = (0.095 + 0.20 * size) * (0.72 + Math.random() * 0.45);
+        const lean = 0.28 + 0.42 * u + Math.sin(i * 0.92) * 0.17;
+        const dark = 0.026 + 0.046 * Math.random();
+        const width = 0.005 + Math.random() * 0.007;
+        for (let k = 0; k <= 4; k++) {
+          const t = k / 4, p = positions.length / 3;
+          const cx = x + side * length * lean * t;
+          const cy = base.y - length * t * (1.10 - t * 0.46);
+          const cz = base.z + length * (0.62 * t + 0.38 * t * t) - 0.012;
+          for (const edge of [-1, 1]) {
+            positions.push(cx + edge * width * (1 - 0.92 * t), cy, cz);
+            colors.push(dark, dark * 0.58, dark * 0.43, (0.80 - 0.48 * t) * (0.65 + 0.35 * size));
+          }
+          if (k) indices.push(p - 2, p, p - 1, p, p + 1, p - 1);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setIndex(indices);
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false,
+      side: THREE.DoubleSide, forceSinglePass: true,
+    });
+    this.group.add(new THREE.Mesh(geo, mat));
+  }
+
   _setCanvasSizes(size) {
     this.texSize = size;
     for (const c of [
       this.baseCanvas,
       this.stateCanvas,
-      this.poreOverlayCanvas,
       this.diffCanvas,
       this.roughCanvas,
     ]) {
@@ -294,7 +407,6 @@ export class FaceSystem {
     }
     this.baseCtx = this.baseCanvas.getContext('2d');
     this.stateCtx = this.stateCanvas.getContext('2d');
-    this.poreCtx = this.poreOverlayCanvas.getContext('2d');
     this.diffCtx = this.diffCanvas.getContext('2d');
     this.roughCtx = this.roughCanvas.getContext('2d');
   }
@@ -304,7 +416,6 @@ export class FaceSystem {
     this.diffCtx.clearRect(0, 0, s, s);
     this.diffCtx.drawImage(this.baseCanvas, 0, 0);
     this.diffCtx.drawImage(this.stateCanvas, 0, 0);
-    this.diffCtx.drawImage(this.poreOverlayCanvas, 0, 0);
   }
 
   _uvToPx(u, v) {
@@ -321,39 +432,24 @@ export class FaceSystem {
     const isMobile = typeof window !== 'undefined' && (window.innerWidth < 768 || (navigator.maxTouchPoints || 0) > 0);
     const targetSize = settings.quality === 'light' ? 768 : isMobile ? 1024 : 1536;
     if (this.texSize !== targetSize) {
+      this.diffTex.dispose();
+      this.roughTex.dispose();
       this._setCanvasSizes(targetSize);
     }
 
     const s = this.texSize;
     const bctx = this.baseCtx;
     const sctx = this.stateCtx;
-    const pctx = this.poreCtx;
     const rctx = this.roughCtx;
 
-    // 1. Real photogrammetry skin texture with rich hanakakusen warmth + subtle preset tint
+    bctx.fillStyle = preset.skinTint;
+    bctx.fillRect(0, 0, s, s);
     if (this.colImg) {
       bctx.save();
-      bctx.filter = 'brightness(0.91) contrast(1.06) saturate(1.10)';
+      bctx.globalAlpha = 0.92;
       bctx.drawImage(this.colImg, 0, 0, s, s);
-      bctx.filter = 'none';
-      bctx.globalCompositeOperation = 'soft-light';
-      bctx.globalAlpha = 0.18;
-      bctx.fillStyle = preset.skinTint;
-      bctx.fillRect(0, 0, s, s);
       bctx.restore();
-    } else {
-      bctx.fillStyle = preset.skinTint;
-      bctx.fillRect(0, 0, s, s);
     }
-
-    // Dark natural hair roots STRICTLY on posterior/upper crown UVs (v >= 0.89 => py <= 0.11 * s)
-    // Leaves forehead skin & natural wrinkle detail untouched down to the real hairline!
-    const hairGrad = bctx.createLinearGradient(0, 0, 0, s * 0.125);
-    hairGrad.addColorStop(0.0, 'rgba(18, 13, 10, 0.96)');
-    hairGrad.addColorStop(0.55, 'rgba(22, 16, 12, 0.72)');
-    hairGrad.addColorStop(1.0, 'rgba(28, 20, 16, 0.0)');
-    bctx.fillStyle = hairGrad;
-    bctx.fillRect(0, 0, s, s * 0.125);
 
     // Charcoal spa gown/shoulders at bottom UV margin (v < 0.10 => py > 0.90 * s)
     const gownGrad = bctx.createLinearGradient(0, s * 0.88, 0, s);
@@ -366,42 +462,27 @@ export class FaceSystem {
     // 2. Clear dynamic pore/acne state layer
     sctx.clearRect(0, 0, s, s);
 
-    // 3. Subtle crisp dermal micro-pores & fine nasal tip blush (UV centered ~ 0.5, 0.56..0.68)
-    pctx.clearRect(0, 0, s, s);
     const sc = s / 1024;
-    for (let i = 0; i < 2400; i++) {
-      const u = 0.5 + (Math.random() - 0.5) * 0.20;
-      const v = 0.55 + Math.random() * 0.16;
-      const { px, py } = this._uvToPx(u, v);
-      const rad = (0.52 + Math.random() * 0.72) * sc;
-      pctx.fillStyle = 'rgba(58, 30, 20, 0.20)';
-      pctx.beginPath();
-      pctx.arc(px, py, rad, 0, Math.PI * 2);
-      pctx.fill();
-    }
-
-    // 4. Roughness map: oily T-zone gloss over nose tip, bridge, forehead & cheeks; matte hair/shoulders
+    // Project the oil mask from anatomical locations through the same UVs
+    // used when a tool wipes, hydrates or clears a pore.
     const oil = settings.oilSheen;
-    const baseRough = Math.round(THREE.MathUtils.lerp(220, 108, oil));
+    const baseRough = Math.round(194 - 32 * oil);
     rctx.fillStyle = `rgb(${baseRough},${baseRough},${baseRough})`;
     rctx.fillRect(0, 0, s, s);
-
-    const tZoneUVs = [
-      [0.50, 0.61, 0.065], // nose tip
-      [0.50, 0.66, 0.055], // nose bridge
-      [0.44, 0.60, 0.045], // left nostril wing
-      [0.56, 0.60, 0.045], // right nostril wing
-      [0.50, 0.77, 0.095], // forehead
-      [0.41, 0.57, 0.055], // inner cheek L
-      [0.59, 0.57, 0.055], // inner cheek R
+    const zones = [
+      [0, -8.4, 0.045, 1], [0, -7.4, 0.039, 0.86], [0, -6.5, 0.03, 0.6],
+      [-1, -8.75, 0.029, 0.85], [1, -8.75, 0.029, 0.85],
+      [0, -4.4, 0.078, 0.53], [-1.65, -8, 0.032, 0.32], [1.65, -8, 0.032, 0.32],
     ];
-    for (const [tu, tv, tr] of tZoneUVs) {
-      const { px, py } = this._uvToPx(tu, tv);
+    for (const [x, y, tr, weight] of zones) {
+      const hit = this.sampleSurfacePoint(x, y);
+      if (!hit) continue;
+      const { px, py } = this._uvToPx(hit.uv.x, hit.uv.y);
       const rad = tr * s;
-      const glossy = Math.max(42, Math.round(baseRough - 68 * oil));
+      const glossy = Math.round(139 - oil * 85);
       const g = rctx.createRadialGradient(px, py, 2 * sc, px, py, rad);
-      g.addColorStop(0, `rgba(${glossy},${glossy},${glossy}, 0.78)`);
-      g.addColorStop(1, 'rgba(0,0,0,0)');
+      g.addColorStop(0, `rgba(${glossy},${glossy},${glossy}, ${weight})`);
+      g.addColorStop(1, `rgba(${glossy},${glossy},${glossy}, 0)`);
       rctx.fillStyle = g;
       rctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     }
@@ -423,8 +504,8 @@ export class FaceSystem {
     const sc = this.texSize / 1024;
     const rad = Math.max(0.9, radiusPx * sc);
     const g = this.stateCtx.createRadialGradient(px, py, rad * 0.2, px, py, rad);
-    g.addColorStop(0, 'rgba(42, 22, 14, 0.56)');
-    g.addColorStop(0.7, 'rgba(64, 34, 22, 0.18)');
+    g.addColorStop(0, 'rgba(59, 27, 15, 0.4)');
+    g.addColorStop(0.7, 'rgba(85, 43, 24, 0.12)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.beginPath();
@@ -436,10 +517,20 @@ export class FaceSystem {
   addEmptyPoreUV(u, v, radiusPx = 2.2) {
     const { px, py } = this._uvToPx(u, v);
     const sc = this.texSize / 1024;
-    const rad = Math.max(1.2, radiusPx * sc);
-    const g = this.stateCtx.createRadialGradient(px, py, rad * 0.15, px, py, rad);
-    g.addColorStop(0, 'rgba(22, 10, 6, 0.82)');
-    g.addColorStop(0.58, 'rgba(58, 28, 18, 0.34)');
+    // Clear only the occupied rim. The animated opening settles into a
+    // smaller, low-contrast pit without permanently darkening the skin.
+    const wipe = Math.max(1, Math.min(2.1, radiusPx * 0.75) * sc);
+    this.stateCtx.save();
+    this.stateCtx.globalCompositeOperation = 'destination-out';
+    this.stateCtx.beginPath();
+    this.stateCtx.arc(px, py, wipe, 0, Math.PI * 2);
+    this.stateCtx.fillStyle = 'rgba(0,0,0,0.93)';
+    this.stateCtx.fill();
+    this.stateCtx.restore();
+    const rad = Math.max(0.65, Math.min(1.25, radiusPx * 0.43) * sc);
+    const g = this.stateCtx.createRadialGradient(px, py, 0, px, py, rad);
+    g.addColorStop(0, 'rgba(77, 37, 26, 0.33)');
+    g.addColorStop(0.64, 'rgba(115, 63, 48, 0.12)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.beginPath();
@@ -534,8 +625,8 @@ export class FaceSystem {
 
   applyVisualSettings(settings) {
     this._settings = settings;
-    this.material.clearcoat = 0.10 + settings.oilSheen * 0.34;
-    this.material.clearcoatRoughness = Math.max(0.16, 0.48 - settings.oilSheen * 0.26);
+    this.material.roughness = 1.08 - settings.oilSheen * 0.13;
+    this.material.specularIntensity = 0.42 + settings.oilSheen * 0.63;
   }
 
   flush(nowMs, force = false) {
