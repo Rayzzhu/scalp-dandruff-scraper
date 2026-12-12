@@ -56,16 +56,16 @@ export function crownWeight(x, z) {
 
 export function partCenterX(z) {
   return (
-    0.24 * Math.sin(z * 0.38 + 0.35) +
-    0.10 * Math.cos(z * 0.88 - 0.2) +
-    0.04 * Math.sin(z * 1.9) + 0.027 * Math.cos(z * 4.2)
+    0.22 * Math.sin(z * 0.42 + 0.35) +
+    0.09 * Math.cos(z * 0.95 - 0.15) +
+    0.045 * Math.sin(z * 2.1) + 0.025 * Math.cos(z * 4.5)
   );
 }
 
 export function partHalfWidth(z) {
   return (
-    0.83 + 0.09 * Math.sin(z * 0.62 + 0.5) +
-    0.074 * Math.cos(z * 1.45) + 0.033 * Math.sin(z * 5.1)
+    0.44 + 0.085 * Math.sin(z * 0.72 + 0.45) +
+    0.055 * Math.cos(z * 1.65) + 0.032 * Math.sin(z * 4.4)
   );
 }
 
@@ -137,17 +137,17 @@ function createMicroBumpTexture() {
   ctx.putImageData(img, 0, 0);
 
   // Fine dermal micro-pores & tension lines
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i < 1200; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const r = 0.8 + Math.random() * 1.5;
-    const g = ctx.createRadialGradient(x, y, 0.2, x, y, r * 2.2);
-    g.addColorStop(0, 'rgba(42, 42, 42, 0.42)');
-    g.addColorStop(0.6, 'rgba(185, 185, 185, 0.18)');
+    const r = 0.7 + Math.random() * 1.35;
+    const g = ctx.createRadialGradient(x, y, 0.15, x, y, r * 2.3);
+    g.addColorStop(0, 'rgba(34, 34, 34, 0.48)');
+    g.addColorStop(0.55, 'rgba(195, 195, 195, 0.22)');
     g.addColorStop(1, 'rgba(128, 128, 128, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(x, y, r * 2.2, 0, Math.PI * 2);
+    ctx.arc(x, y, r * 2.3, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -181,7 +181,7 @@ function shortHairDensity(x, y, z) {
     - 0.42 * peak * front + 0.14 * Math.sin(x * 2.8 + z) + 0.10 * Math.cos(z * 4 - x);
   const fade = 3.45 + 1.6 * rear - 1.98 * temple;
   const ears = 1 - THREE.MathUtils.smoothstep(side, 5.55, 5.91);
-  const part = THREE.MathUtils.smoothstep(Math.abs(x - partCenterX(z)), 0.16, 1.13);
+  const part = THREE.MathUtils.smoothstep(Math.abs(x - partCenterX(z)), 0.10, 0.74);
   const opening = THREE.MathUtils.smoothstep(z, 5.03, 6.42);
   const seam = THREE.MathUtils.smoothstep(-z, 5.05, 6.48);
   const fill = part + (1 - part) * Math.max(seam, opening * 0.82);
@@ -322,7 +322,7 @@ export class ScalpSystem {
       alphaTest: 0.015,
       transparent: true,
       bumpMap: this.bumpTex,
-      bumpScale: 0.012,
+      bumpScale: 0.024,
       roughness: 1.0,
       metalness: 0.0,
       clearcoat: 0.28,
@@ -406,7 +406,7 @@ export class ScalpSystem {
     // 1. Base dermal tone + mottled capillary/warmth variation
     bctx.fillStyle = preset.skinTint;
     bctx.fillRect(0, 0, s, s);
-    bctx.fillStyle = 'rgba(188,119,86,0.33)';
+    bctx.fillStyle = 'rgba(206, 152, 128, 0.24)';
     bctx.fillRect(0, 0, s, s);
 
     for (let i = 0; i < 220; i++) {
@@ -436,8 +436,8 @@ export class ScalpSystem {
         const idx = (py * s + px) * 4;
 
         // Soft ambient darkening under hair roots flanking the parting corridor
-        if (absDx > hw * 0.45) {
-          const t = THREE.MathUtils.clamp((absDx - hw * 0.45) / (hw * 0.98), 0, 1);
+        if (absDx > hw * 0.38) {
+          const t = THREE.MathUtils.clamp((absDx - hw * 0.38) / (hw * 0.88), 0, 1);
           const smooth = t * t * (3 - 2 * t);
           const ao = 1.0 - smooth * 0.92;
           data[idx] = Math.round(data[idx] * ao + 28 * (1 - ao));
@@ -459,15 +459,15 @@ export class ScalpSystem {
     bctx.save();
     bctx.translate(s / 2, s / 2);
     bctx.scale(s / SCALP_SPAN_X, s / SCALP_SPAN_Z);
-    for (let i = 0; i < 1900; i++) {
+    for (let i = 0; i < 2800; i++) {
       const z = (Math.random() - 0.5) * 11.6;
       const side = i % 2 ? 1 : -1;
-      const x = partCenterX(z) + side * partHalfWidth(z) * (0.72 + Math.random() * 0.65);
-      bctx.strokeStyle = i % 3 ? 'rgba(23,14,11,0.30)' : 'rgba(101,68,50,0.20)';
-      bctx.lineWidth = 0.011 + Math.random() * 0.025;
+      const x = partCenterX(z) + side * partHalfWidth(z) * (0.56 + Math.random() * 0.72);
+      bctx.strokeStyle = i % 3 ? 'rgba(23,14,11,0.34)' : 'rgba(101,68,50,0.22)';
+      bctx.lineWidth = 0.009 + Math.random() * 0.021;
       bctx.beginPath();
       bctx.moveTo(x, z);
-      bctx.quadraticCurveTo(x + side * 1.9, z + Math.sin(z * 1.24) * 0.25, x + side * 4.6, z * 0.70 - Math.random() * 0.9);
+      bctx.quadraticCurveTo(x + side * 1.85, z + Math.sin(z * 1.24) * 0.24, x + side * 4.6, z * 0.70 - Math.random() * 0.9);
       bctx.stroke();
     }
     bctx.restore();
@@ -487,20 +487,33 @@ export class ScalpSystem {
       const px = u * s;
       const py = v * s;
 
-      if (distPart < hw * 0.85) {
-        // Fine translucent scalp pores in the exposed parting
-        const rad = (0.9 + Math.random() * 1.1) * poreScale;
-        pctx.fillStyle = 'rgba(118, 78, 62, 0.22)';
+      if (distPart < hw * 0.92) {
+        // Fine translucent scalp pores + subtle adjacent skin highlight
+        const rad = (0.85 + Math.random() * 1.05) * poreScale;
+        pctx.fillStyle = 'rgba(116, 74, 58, 0.26)';
         pctx.beginPath();
         pctx.arc(px, py, rad, 0, Math.PI * 2);
+        pctx.fill();
+        pctx.fillStyle = 'rgba(255, 236, 224, 0.14)';
+        pctx.beginPath();
+        pctx.arc(px + rad * 0.75, py - rad * 0.65, rad * 0.55, 0, Math.PI * 2);
         pctx.fill();
       } else {
-        // Denser follicle openings with tiny root stubble dots
-        const rad = (1.6 + Math.random() * 1.6) * poreScale;
-        pctx.fillStyle = 'rgba(42, 28, 22, 0.45)';
+        // Denser follicle openings with delicate emerging root ticks
+        const rad = (1.45 + Math.random() * 1.45) * poreScale;
+        pctx.fillStyle = 'rgba(42, 28, 22, 0.44)';
         pctx.beginPath();
         pctx.arc(px, py, rad, 0, Math.PI * 2);
         pctx.fill();
+        if (distPart < hw * 1.35) {
+          const sideSign = worldX >= partCenterX(worldZ) ? 1 : -1;
+          pctx.strokeStyle = 'rgba(34, 21, 16, 0.36)';
+          pctx.lineWidth = Math.max(0.7, 1.05 * poreScale);
+          pctx.beginPath();
+          pctx.moveTo(px, py);
+          pctx.lineTo(px + sideSign * (2.6 + Math.random() * 3.2) * poreScale, py + (Math.random() - 0.5) * 2.2 * poreScale);
+          pctx.stroke();
+        }
       }
     }
 

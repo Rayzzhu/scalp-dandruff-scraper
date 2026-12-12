@@ -23,6 +23,7 @@
 <body>
   <canvas id="c"></canvas>
   <div id="aim" class="hidden" aria-hidden="true"></div>
+  <div id="clean-flash" class="clean-flash" aria-hidden="true"></div>
 
   <!-- Start Screen -->
   <section id="start-screen" class="screen active">
@@ -83,7 +84,7 @@
         </div>
 
         <div class="start-actions">
-          <button id="btn-start" disabled class="primary-btn" data-i18n="startBtn">开始体验</button>
+          <button id="btn-start" disabled class="primary-btn loading" data-i18n="loadingModel">正在加载 3D 皮肤模型…</button>
         </div>
       </div>
     </div>
@@ -102,13 +103,15 @@
           <span class="counter-item"><span data-i18n="out">已除</span> <strong id="cnt-out">0</strong></span>
         </div>
         <div id="longest-toast" class="toast-pill hidden"></div>
-        <div class="zone-switch-row" id="zone-switch-row">
-          <button id="btn-view-face" class="pill-btn zone-chip active" data-i18n="zoneFaceShort">脸部</button>
-          <button id="btn-view-scalp" class="pill-btn zone-chip" data-i18n="zoneScalpShort">头顶</button>
-        </div>
-        <div class="left-actions">
-          <button id="btn-orbit" class="pill-btn" data-i18n="turnHead">转动头部</button>
-          <button id="btn-reset-cam" class="pill-btn subtle hidden" data-i18n="resetCam">回正</button>
+        <div class="left-controls-row">
+          <div class="zone-switch-row" id="zone-switch-row">
+            <button id="btn-view-face" class="pill-btn zone-chip active" data-i18n="zoneFaceShort">脸部</button>
+            <button id="btn-view-scalp" class="pill-btn zone-chip" data-i18n="zoneScalpShort">头顶</button>
+          </div>
+          <div class="left-actions">
+            <button id="btn-orbit" class="pill-btn" data-i18n="turnHead">转动头部</button>
+            <button id="btn-reset-cam" class="pill-btn subtle hidden" data-i18n="resetCam">回正</button>
+          </div>
         </div>
       </div>
 

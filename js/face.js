@@ -168,10 +168,14 @@ function skinDetail() {
   return tex;
 }
 
-function addSkinLighting(material) {
+function addSkinLighting(material, pressUniforms) {
   const detail = skinDetail();
   material.onBeforeCompile = (shader) => {
     shader.uniforms.skinDetail = { value: detail };
+    shader.uniforms.pressPoint = pressUniforms.pressPoint;
+    shader.uniforms.pressNormal = pressUniforms.pressNormal;
+    shader.uniforms.pressRadius = pressUniforms.pressRadius;
+    shader.uniforms.pressDepth = pressUniforms.pressDepth;
     // Wrap diffuse only. Keep the specular lobe tied to the true surface normal.
     const lighting = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
       'reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );',
@@ -179,7 +183,26 @@ function addSkinLighting(material) {
        vec3 scattered = saturate((dot(geometryNormal, directLight.direction) + wrap) / (1.0 + wrap));
        reflectedLight.directDiffuse += mix(irradiance, directLight.color * scattered, 0.52) * BRDF_Lambert(material.diffuseColor);`
     );
-    shader.fragmentShader = 'uniform sampler2D skinDetail;\n' + shader.fragmentShader
+    shader.vertexShader = `uniform vec3 pressPoint;
+uniform vec3 pressNormal;
+uniform float pressRadius;
+uniform float pressDepth;
+varying float vPressIndent;
+varying float vPressRing;
+` + shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        float rn = length(transformed - pressPoint) / max(0.05, pressRadius);
+        float indent = exp(-rn * rn * 1.85);
+        float ridge = exp(-pow(rn - 1.15, 2.0) * 3.2) * 0.24;
+        float ringEdge = exp(-pow(rn - 0.82, 2.0) * 5.0);
+        transformed += pressNormal * (-pressDepth * indent + pressDepth * ridge);
+        float pFactor = clamp(pressDepth / 0.085, 0.0, 1.0);
+        vPressIndent = indent * pFactor;
+        vPressRing = ringEdge * pFactor;`);
+    shader.fragmentShader = `uniform sampler2D skinDetail;
+varying float vPressIndent;
+varying float vPressRing;
+` + shader.fragmentShader
       .replace('#include <lights_physical_pars_fragment>', lighting)
       .replace('#include <normal_fragment_maps>', `
         vec4 detail = texture2D(skinDetail, vNormalMapUv * 21.0);
@@ -187,6 +210,8 @@ function addSkinLighting(material) {
         scan.xy = scan.xy * normalScale + (detail.rg - 0.5) * 0.34;
         normal = normalize(tbn * scan);
         diffuseColor.rgb *= 0.84 + detail.b * 0.31;
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.07, 1.03, 1.02), vPressRing * 0.42);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.04, 0.94, 0.92), vPressIndent * 0.24);
         roughnessFactor = clamp(roughnessFactor + (detail.a - 0.5) * 0.13, 0.29, 0.93);`)
       .replace('#include <aomap_fragment>', `
         #include <aomap_fragment>
@@ -194,7 +219,7 @@ function addSkinLighting(material) {
         reflectedLight.directSpecular *= cavity;
         reflectedLight.indirectSpecular *= cavity;`);
   };
-  material.customProgramCacheKey = () => 'skin-wrap-r170';
+  material.customProgramCacheKey = () => 'skin-wrap-press-r170';
 }
 
 export class FaceSystem {
@@ -220,6 +245,18 @@ export class FaceSystem {
     this.normalTex = null;
     this.colImg = null;
 
+    this.pressUniforms = {
+      pressPoint: { value: new THREE.Vector3(0, -8.3, 8.8) },
+      pressNormal: { value: new THREE.Vector3(0, 0, 1) },
+      pressRadius: { value: 0.32 },
+      pressDepth: { value: 0.0 },
+    };
+    this._pressTargetPoint = new THREE.Vector3(0, -8.3, 8.8);
+    this._pressTargetNormal = new THREE.Vector3(0, 0, 1);
+    this._pressTargetRadius = 0.32;
+    this._pressTargetDepth = 0;
+    this._pressActive = false;
+
     this.material = new THREE.MeshPhysicalMaterial({
       map: this.diffTex,
       roughnessMap: this.roughTex,
@@ -230,7 +267,7 @@ export class FaceSystem {
       metalness: 0,
       specularIntensity: 0.62,
     });
-    addSkinLighting(this.material);
+    addSkinLighting(this.material, this.pressUniforms);
 
     // Placeholder micro-sphere while GLB resolves (replaced cleanly once loaded)
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 8), this.material);
@@ -246,16 +283,48 @@ export class FaceSystem {
     this._dirtyDiff = false;
     this._dirtyRough = false;
     this._lastUpload = 0;
+    this._softCanvas = document.createElement('canvas');
+    this._patchCanvas = document.createElement('canvas');
   }
 
-  async load() {
+  setPress(worldPos, normal, active, depth = 0.085, radius = 0.30) {
+    if (active && worldPos) {
+      if (!this._pressActive && this.pressUniforms.pressDepth.value < 0.001) {
+        this.pressUniforms.pressPoint.value.copy(worldPos);
+        if (normal) this.pressUniforms.pressNormal.value.copy(normal);
+      }
+      this._pressTargetPoint.copy(worldPos);
+      if (normal) this._pressTargetNormal.copy(normal);
+      this._pressTargetRadius = radius;
+      this._pressTargetDepth = depth;
+      this._pressActive = true;
+    } else {
+      this._pressTargetDepth = 0;
+      this._pressActive = false;
+    }
+  }
+
+  update(dt) {
+    const curDepth = this.pressUniforms.pressDepth.value;
+    if (!this._pressActive && curDepth < 0.0005 && this._pressTargetDepth === 0) return;
+    const spring = 1 - Math.exp(-dt * 24);
+    this.pressUniforms.pressPoint.value.lerp(this._pressTargetPoint, spring);
+    this.pressUniforms.pressNormal.value.lerp(this._pressTargetNormal, spring).normalize();
+    this.pressUniforms.pressRadius.value = THREE.MathUtils.lerp(this.pressUniforms.pressRadius.value, this._pressTargetRadius, spring);
+    const nextDepth = THREE.MathUtils.lerp(curDepth, this._pressTargetDepth, spring);
+    this.pressUniforms.pressDepth.value = nextDepth < 0.0005 && !this._pressActive ? 0 : nextDepth;
+  }
+
+  async load(onProgress = null) {
     if (this._loadPromise) return this._loadPromise;
     this._loadPromise = (async () => {
+      onProgress?.(0.15);
       const [geo, colImg, normImg] = await Promise.all([
         loadGlbGeometry('./vendor/models/LeePerrySmith.glb'),
         loadImage('./vendor/models/Map-COL.jpg'),
         loadImage('./vendor/models/Infinite-Level_02_Tangent_SmoothUV.jpg'),
       ]);
+      onProgress?.(0.55);
 
       this.colImg = colImg;
       this.normalTex = new THREE.Texture(normImg);
@@ -270,8 +339,10 @@ export class FaceSystem {
       this.mesh.updateMatrixWorld(true);
 
       this._buildSurfaceGrid();
+      onProgress?.(0.85);
       this._addLashes();
       this.ready = true;
+      onProgress?.(1.0);
     })();
     return this._loadPromise;
   }
@@ -449,7 +520,63 @@ export class FaceSystem {
       bctx.globalAlpha = 0.92;
       bctx.drawImage(this.colImg, 0, 0, s, s);
       bctx.restore();
+
+      // Cross-browser safe beard-stubble softening on lower jaw, chin & upper lip only
+      const softSize = Math.max(48, Math.round(s / 14));
+      if (this._softCanvas.width !== softSize) {
+        this._softCanvas.width = softSize;
+        this._softCanvas.height = softSize;
+      }
+      const softCtx = this._softCanvas.getContext('2d');
+      softCtx.imageSmoothingEnabled = true;
+      softCtx.imageSmoothingQuality = 'high';
+      softCtx.clearRect(0, 0, softSize, softSize);
+      softCtx.drawImage(this.baseCanvas, 0, 0, softSize, softSize);
+
+      const pctx = this._patchCanvas.getContext('2d');
+      pctx.imageSmoothingEnabled = true;
+      pctx.imageSmoothingQuality = 'high';
+      const stubbleZones = [
+        [0, -10.25, 0.055, 0.56],
+        [-1.05, -10.35, 0.052, 0.52],
+        [1.05, -10.35, 0.052, 0.52],
+        [0, -12.65, 0.082, 0.60],
+        [-1.35, -12.35, 0.075, 0.55],
+        [1.35, -12.35, 0.075, 0.55],
+        [-2.65, -10.8, 0.085, 0.45],
+        [2.65, -10.8, 0.085, 0.45],
+      ];
+      for (const [x, y, tr, weight] of stubbleZones) {
+        const hit = this.sampleSurfacePoint(x, y);
+        if (!hit) continue;
+        const { px, py } = this._uvToPx(hit.uv.x, hit.uv.y);
+        const rad = tr * s;
+        const patchSize = Math.max(4, Math.ceil(rad * 2));
+        if (this._patchCanvas.width !== patchSize) {
+          this._patchCanvas.width = patchSize;
+          this._patchCanvas.height = patchSize;
+        }
+        pctx.globalCompositeOperation = 'source-over';
+        pctx.clearRect(0, 0, patchSize, patchSize);
+        pctx.drawImage(this._softCanvas, -(px - rad), -(py - rad), s, s);
+        pctx.globalCompositeOperation = 'destination-in';
+        const g = pctx.createRadialGradient(patchSize * 0.5, patchSize * 0.5, 0, patchSize * 0.5, patchSize * 0.5, patchSize * 0.5);
+        g.addColorStop(0, 'rgba(0,0,0,1)');
+        g.addColorStop(0.55, 'rgba(0,0,0,0.65)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        pctx.fillStyle = g;
+        pctx.fillRect(0, 0, patchSize, patchSize);
+
+        bctx.save();
+        bctx.globalAlpha = weight;
+        bctx.drawImage(this._patchCanvas, px - rad, py - rad, patchSize, patchSize);
+        bctx.restore();
+      }
     }
+
+    // Subtle warm peach complexion lift
+    bctx.fillStyle = 'rgba(255, 238, 226, 0.075)';
+    bctx.fillRect(0, 0, s, s);
 
     // Charcoal spa gown/shoulders at bottom UV margin (v < 0.10 => py > 0.90 * s)
     const gownGrad = bctx.createLinearGradient(0, s * 0.88, 0, s);
@@ -502,10 +629,11 @@ export class FaceSystem {
   addPoreRimUV(u, v, radiusPx = 1.6) {
     const { px, py } = this._uvToPx(u, v);
     const sc = this.texSize / 1024;
-    const rad = Math.max(0.9, radiusPx * sc);
-    const g = this.stateCtx.createRadialGradient(px, py, rad * 0.2, px, py, rad);
-    g.addColorStop(0, 'rgba(59, 27, 15, 0.4)');
-    g.addColorStop(0.7, 'rgba(85, 43, 24, 0.12)');
+    const rad = Math.max(0.95, radiusPx * sc);
+    const g = this.stateCtx.createRadialGradient(px, py, rad * 0.14, px, py, rad);
+    g.addColorStop(0, 'rgba(68, 34, 21, 0.36)');
+    g.addColorStop(0.58, 'rgba(92, 49, 30, 0.14)');
+    g.addColorStop(0.76, 'rgba(255, 232, 214, 0.14)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.beginPath();

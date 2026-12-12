@@ -22,7 +22,7 @@ import { AlbumStore } from './album.js';
 import { populateSummary, refreshSummaryZoneImages, downloadSummaryImage } from './summary.js';
 
 const TOOL_ORDER = ['extractor', 'tissue', 'comb', 'scraper', 'tweezers', 'vacuum', 'strip', 'brush'];
-const SCALP_TARGET = new THREE.Vector3(0, 1.15, 0.0);
+const SCALP_TARGET = new THREE.Vector3(0, 1.32, -0.15);
 const FACE_TARGET = new THREE.Vector3(-0.05, -8.3, 6.4);
 
 function buildStudioEnvironment(renderer) {
@@ -235,7 +235,10 @@ class ScalpApp {
     this._bindCanvas();
     this.applyLanguage(this.state.lang);
 
-    this._faceLoadPromise = this.face.load()
+    this._faceLoadPromise = this.face.load((pct) => {
+      const btn = document.getElementById('btn-start');
+      if (btn) btn.style.setProperty('--load-pct', `${Math.round(pct * 100)}%`);
+    })
       .then(() => {
         this.scalp.fitToHead(this.face.mesh.geometry);
         this.towel.rebuildFaceTowel(this.face);
@@ -247,7 +250,10 @@ class ScalpApp {
         }
         this._buildPreviewWorld();
         this.worldGroup.visible = true;
-        document.getElementById('btn-start').disabled = false;
+        const startBtn = document.getElementById('btn-start');
+        startBtn.classList.remove('loading');
+        startBtn.disabled = false;
+        startBtn.textContent = t(this.state.lang, 'startBtn');
         this._needsStaticRender = true;
       })
       .catch((err) => {
@@ -324,7 +330,7 @@ class ScalpApp {
     }
     return {
       yaw: 0.08,
-      pitch: 0.42,
+      pitch: 0.36,
       dist: this._getDefaultCamDist('scalp'),
       target: SCALP_TARGET.clone(),
     };
@@ -355,9 +361,9 @@ class ScalpApp {
       return 8.4;
     }
     if (aspect < 0.85) {
-      return THREE.MathUtils.clamp(11.2 + (0.85 - aspect) * 6.8, 12.6, 14.4);
+      return THREE.MathUtils.clamp(9.6 + (0.85 - aspect) * 5.2, 10.4, 12.0);
     }
-    return 11.2;
+    return 9.8;
   }
 
   _updateCameraProjection() {
@@ -734,6 +740,7 @@ class ScalpApp {
     this.prevHit = null;
     this._lastPinchDist = 0;
     this.hair?.setDeflection(null, false);
+    this.face?.setPress(null, null, false);
     this.sound.setVacuumActive(false);
   }
 
@@ -745,6 +752,12 @@ class ScalpApp {
   _bindCanvas() {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('touchstart', () => this.sound.unlock(), { passive: true });
+    this.canvas.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1 && (this.inspect.active || this.state.phase === 'extract' || this.state.phase === 'care')) {
+        const x = e.touches[0].clientX;
+        if (x < 28 || x > window.innerWidth - 28) e.preventDefault();
+      }
+    }, { passive: false });
 
     this.canvas.addEventListener('pointerdown', (e) => {
       if (!this.inspect.active && this.state.phase !== 'extract' && this.state.phase !== 'care') return;
@@ -1226,7 +1239,7 @@ class ScalpApp {
         const res = this.flakes.peelPlaqueStep(this.grabbedPlaque, pullDist, this._pullSpeed, this.state.softness, pullDir);
         if (res && res.status === 'intact') {
           this.tweezers.holdPlaque(res.plaque);
-          this._recordRemovals('tweezers', 'scalp', [{ kind: 'plaque', sizeMm: res.plaque.sizeMm, intact: true }]);
+          this._recordRemovals('tweezers', 'scalp', [{ kind: 'plaque', sizeMm: res.plaque.sizeMm, intact: true, isHero: !!res.plaque.isHero }]);
           this.sound.playPop(true, 'tweezers');
           this._vibrate(12);
           this.grabbedPlaque = null;
@@ -1283,8 +1296,11 @@ class ScalpApp {
       scalpInitial,
       startTimeMs: Date.now(),
     };
+    this._milestones = { face80: false, face100: false, scalp80: false, scalp100: false };
     clearTimeout(this.toastTimer);
-    document.getElementById('longest-toast').classList.add('hidden');
+    const toast = document.getElementById('longest-toast');
+    toast.classList.add('hidden');
+    toast.classList.remove('rare');
   }
 
   _recordRemovals(toolKey, zone, items) {
@@ -1296,24 +1312,84 @@ class ScalpApp {
       this.state.stats.scalpRemoved += items.length;
     }
 
+    const counters = document.querySelector('.counters');
+    if (counters) {
+      counters.classList.remove('pulse');
+      void counters.offsetWidth;
+      counters.classList.add('pulse');
+    }
+
     let newRecord = 0;
+    let heroItem = null;
     for (const it of items) {
+      if (it.isHero && it.intact && (!heroItem || it.sizeMm > heroItem.sizeMm)) {
+        heroItem = it;
+      }
       if (it.intact && it.sizeMm > this.state.stats.longestMm) {
         this.state.stats.longestMm = it.sizeMm;
         newRecord = it.sizeMm;
       }
     }
-    if (newRecord > 0 && toolKey !== 'strip') {
+
+    if (heroItem) {
+      this.sound.playRareChime();
+      this._vibrate([12, 24, 18]);
+      const key = zone === 'face' ? 'rarePlugToast' : 'rareFlakeToast';
+      this._showToast(t(this.state.lang, key, { mm: heroItem.sizeMm.toFixed(1) }), true);
+    } else if (newRecord > 0 && toolKey !== 'strip') {
       this._showToast(t(this.state.lang, 'longestToast', { mm: newRecord.toFixed(1) }));
+    }
+
+    const ms = this._milestones;
+    if (ms && zone === 'face' && this.state.stats.faceInitial > 0) {
+      const remFace = this.plugs.getRemainingCount();
+      const ratio = 1 - remFace / this.state.stats.faceInitial;
+      if (remFace === 0 && !ms.face100) {
+        ms.face100 = ms.face80 = true;
+        this.sound.playMilestone();
+        this._triggerCleanFlash();
+        this._showToast(t(this.state.lang, 'milestone100Face'), true);
+      } else if (ratio >= 0.8 && !ms.face80) {
+        ms.face80 = true;
+        this.sound.playMilestone();
+        this._triggerCleanFlash();
+        this._showToast(t(this.state.lang, 'milestone80Face'));
+      }
+    } else if (ms && zone === 'scalp' && this.state.stats.scalpInitial > 0) {
+      const remScalp = this.flakes.getRemainingCount();
+      const ratio = 1 - remScalp / this.state.stats.scalpInitial;
+      if (remScalp === 0 && !ms.scalp100) {
+        ms.scalp100 = ms.scalp80 = true;
+        this.sound.playMilestone();
+        this._triggerCleanFlash();
+        this._showToast(t(this.state.lang, 'milestone100Scalp'), true);
+      } else if (ratio >= 0.8 && !ms.scalp80) {
+        ms.scalp80 = true;
+        this.sound.playMilestone();
+        this._triggerCleanFlash();
+        this._showToast(t(this.state.lang, 'milestone80Scalp'));
+      }
     }
   }
 
-  _showToast(msg) {
+  _triggerCleanFlash() {
+    const el = document.getElementById('clean-flash');
+    if (!el) return;
+    el.classList.remove('active');
+    void el.offsetWidth;
+    el.classList.add('active');
+  }
+
+  _showToast(msg, rare = false) {
     const el = document.getElementById('longest-toast');
     el.textContent = msg;
+    el.classList.toggle('rare', rare);
     el.classList.remove('hidden');
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    this.toastTimer = setTimeout(() => {
+      el.classList.add('hidden');
+      el.classList.remove('rare');
+    }, rare ? 3000 : 2400);
   }
 
   async startSession() {
@@ -2030,6 +2106,10 @@ class ScalpApp {
       const key = el.dataset.i18n;
       el.textContent = t(lang, key);
     });
+    const startBtn = document.getElementById('btn-start');
+    if (startBtn && !this.face?.ready) {
+      startBtn.textContent = t(lang, 'loadingModel');
+    }
 
     this._syncOrbitUI();
     this._syncSoundButton();
@@ -2114,6 +2194,7 @@ class ScalpApp {
       this.flakes.updateLoose(dt);
       this.plugs.update(dt);
       this.hair.update(dt);
+      this.face.update(dt);
       this.vacuum.update(dt);
       this.strip.update(dt);
       this.scalp.flush(now);
@@ -2121,6 +2202,15 @@ class ScalpApp {
 
       const tId = this.state.activeTool;
       const activePress = this.gestureMode === 'tool' && this._activeHit && !this._touchStart;
+      if (activePress && this.lastHitZone === 'face' && (tId === 'extractor' || tId === 'scraper')) {
+        const depth = tId === 'extractor'
+          ? (this.state.toolOpts.extractorDepth === 'deep' ? 0.088 : 0.055)
+          : 0.048;
+        const rad = tId === 'extractor' ? (this.state.toolOpts.extractorDepth === 'deep' ? 0.30 : 0.28) : 0.45;
+        this.face.setPress(this.lastHit, this.lastHitNormal, true, depth, rad);
+      } else {
+        this.face.setPress(null, null, false);
+      }
       if (tId === 'strip') this._syncStripHint();
       else this[tId].group.visible = !this.state.orbitMode && !this._camAnim;
       if (tId === 'extractor') {
@@ -2162,8 +2252,14 @@ class ScalpApp {
     } else if (this.state.phase === 'care' && !this.inspect.active) {
       this.plugs.update(dt);
       this.hair.update(dt);
+      this.face.update(dt);
       this.care.update(dt);
       const touching = this.gestureMode === 'tool' && this._activeHit && !this._touchStart;
+      if (touching && this.state.careStep === 'massager' && this.lastHitZone === 'face') {
+        this.face.setPress(this.lastHit, this.lastHitNormal, true, 0.032, 0.55);
+      } else {
+        this.face.setPress(null, null, false);
+      }
       if (touching && this.state.careStep === 'massager' && this.lastHitZone === 'face' && now - this._lastCareAt > 90) {
         this._massageTick(this.lastHit, 'face', 0.34);
       }

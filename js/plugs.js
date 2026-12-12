@@ -16,7 +16,8 @@ function profileGeometry(profile, segments = 10) {
   for (let i = 0; i < pos.count; i++) {
     const c = colors[i % colors.length];
     const a = Math.atan2(pos.getZ(i), pos.getX(i));
-    const r = 1 + 0.052 * Math.sin(3 * a) + 0.036 * Math.cos(5 * a);
+    const asym = channels === 4 ? 0.085 * Math.sin(2 * a + 0.7) : 0;
+    const r = 1 + 0.052 * Math.sin(3 * a) + 0.036 * Math.cos(5 * a) + asym;
     pos.setX(i, pos.getX(i) * r);
     pos.setZ(i, pos.getZ(i) * r * 0.89);
     data.setXYZ(i, c.r, c.g, c.b);
@@ -27,7 +28,7 @@ function profileGeometry(profile, segments = 10) {
   return geo;
 }
 
-// Only the low, matte crown breaks the surface. The waxy neck emerges under pressure.
+// Only the low, recessed waxy crown breaks the surface. The pale sebum neck emerges under pressure.
 export function createKeratinPlugGeo(pale = false) {
   return profileGeometry([
     [0.000, -0.166, 0xfff6df],
@@ -35,11 +36,11 @@ export function createKeratinPlugGeo(pale = false) {
     [0.035, -0.107, 0xf7d88d],
     [0.024, -0.063, 0xf6ce86],
     [0.020, -0.034, pale ? 0xffecb8 : 0xd0a05e],
-    [0.027, -0.014, pale ? 0xdcb281 : 0xab7b53],
-    [0.028, -0.002, pale ? 0xc69c76 : 0x765239],
-    [0.023,  0.004, pale ? 0xccab85 : 0x7c5941],
-    [0.012,  0.006, pale ? 0xdbc19e : 0x896348],
-    [0.000,  0.007, pale ? 0xe4caac : 0x90664a],
+    [0.026, -0.015, pale ? 0xdcb281 : 0xb5865e],
+    [0.027, -0.005, pale ? 0xc89f79 : 0x946a49],
+    [0.022,  0.000, pale ? 0xcfae89 : 0x865d40],
+    [0.012,  0.0025, pale ? 0xdcc2a0 : 0x986d4c],
+    [0.000,  0.0032, pale ? 0xe5ccaf : 0xa57956],
   ], 9);
 }
 
@@ -81,7 +82,7 @@ export function cloneTool(model) {
 
 function record(it) {
   return {
-    kind: it.kind, sizeMm: it.sizeMm, intact: it.intact, colorHex: it.colorHex,
+    kind: it.kind, sizeMm: it.sizeMm, intact: it.intact, isHero: !!it.isHero, colorHex: it.colorHex,
     lenScale: it.lenScale, radiusScale: it.radiusScale,
   };
 }
@@ -96,12 +97,17 @@ export class PlugSystem {
     this.group = new THREE.Group();
     this.darkGeo = createKeratinPlugGeo();
     this.paleGeo = createKeratinPlugGeo(true);
-    this.plugMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.70 });
+    this.plugMat = new THREE.MeshPhysicalMaterial({
+      vertexColors: true,
+      roughness: 0.52,
+      clearcoat: 0.28,
+      clearcoatRoughness: 0.34,
+    });
     this.domeGeo = profileGeometry([
       [0.128, -0.004, 0xe3a790, 0], [0.100, 0.005, 0xd7937e, 0.14],
-      [0.072, 0.015, 0xd77c69, 0.50], [0.050, 0.028, 0xd17662, 0.84],
-      [0.028, 0.036, 0xe5aa84, 0.96], [0.022, 0.042, 0xf6dda2, 1],
-      [0.010, 0.046, 0xfff4d9, 1], [0.000, 0.047, 0xfff2d1, 1],
+      [0.072, 0.015, 0xd47d6b, 0.48], [0.050, 0.026, 0xcd7766, 0.80],
+      [0.028, 0.034, 0xe1aa88, 0.94], [0.022, 0.040, 0xf2d9b4, 0.98],
+      [0.010, 0.043, 0xf5e2c0, 1], [0.000, 0.044, 0xf5e2c0, 1],
     ], 14);
     this.domeMat = new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.57, transparent: true, depthWrite: false,
@@ -232,6 +238,7 @@ export class PlugSystem {
     this.strands = makeInstances(this.strandGeo, this.strandMat, total);
     this.group.add(this.plugMesh, this.paleMesh, this.domes, this.rims, this.strands);
     const placed = [];
+    const heroCap = Math.min(4, Math.max(3, Math.floor(deep * 0.14)));
     for (let i = 0; i < total; i++) {
       const n = i - pimples;
       const kind = n < 0 ? 'pimple' : n < deep ? 'deepPlug' : n < dark ? 'blackhead' : 'filament';
@@ -240,29 +247,35 @@ export class PlugSystem {
 
       const inflamed = kind === 'pimple';
       const isDeep = kind === 'deepPlug';
+      const isHero = isDeep && n < heroCap;
       const pale = kind === 'filament';
       const radius = inflamed ? 0.8 + Math.random() * 0.45
-        : isDeep ? 1.02 + Math.random() * 0.38
+        : isHero ? 1.24 + Math.random() * 0.18
+        : isDeep ? 1.02 + Math.random() * 0.36
         : pale ? 0.55 + Math.random() * 0.25 : 0.72 + Math.random() * 0.38;
-      const length = inflamed ? radius : isDeep ? 1.15 + Math.random() * 0.52
+      const length = inflamed ? radius : isHero ? 1.85 + Math.random() * 0.55
+        : isDeep ? 1.15 + Math.random() * 0.52
         : pale ? 0.60 + Math.random() * 0.26 : 0.8 + Math.random() * 0.4;
       const a = Math.random() * Math.PI * 2;
       const tangent = new THREE.Vector3(Math.cos(a), Math.sin(a), 0).projectOnPlane(hit.normal).normalize();
       const mesh = pale || inflamed ? this.paleMesh : this.plugMesh;
       const it = {
         ...hit.point, normal: hit.normal, tangent, u: hit.uv.x, v: hit.uv.y,
-        kind, radiusScale: radius, lenScale: length, extrude: 0, shown: 0,
-        adhesion: isDeep ? 0.78 + settings.hardness * 0.32 : pale ? 0.34 : 0.52 + settings.hardness * 0.25,
+        kind, isHero, radiusScale: radius, lenScale: length, extrude: 0, shown: 0,
+        adhesion: isHero ? 0.90 + settings.hardness * 0.32
+          : isDeep ? 0.78 + settings.hardness * 0.32
+          : pale ? 0.34 : 0.52 + settings.hardness * 0.25,
         requiredPull: 0.30 + length * 0.17,
-        sizeMm: Number((length * (inflamed ? 1.95 : isDeep ? 2.45 : pale ? 0.92 : 1.55)).toFixed(1)),
+        sizeMm: Number((length * (inflamed ? 1.95 : isHero ? 2.55 : isDeep ? 2.45 : pale ? 0.92 : 1.55)).toFixed(1)),
         colorHex: inflamed ? 0xffefd2 : pale ? 0xffedc2 : isDeep ? 0xeac17a : 0xf6d690,
         removed: false, intact: true, snapped: false,
         mesh, slot: mesh.count++,
       };
       placed.push(it);
       const shade = pale || inflamed ? 0.83 + Math.random() * 0.17
-        : isDeep ? 0.24 + Math.random() * 0.17
-        : 1 - (preset.plugDarkness ?? 0.65) * (0.08 + 0.48 * Math.random());
+        : isHero ? 0.38 + Math.random() * 0.14
+        : isDeep ? 0.46 + Math.random() * 0.22
+        : 1 - (preset.plugDarkness ?? 0.65) * (0.06 + 0.34 * Math.random());
       mesh.setColorAt(it.slot, new THREE.Color().setScalar(shade));
       if (inflamed) {
         it.index = this.domes.count++;

@@ -10,10 +10,13 @@ export class HairSystem {
     this.target = new THREE.Vector3();
     this.force = { value: 0 };
     this.targetForce = 0;
-    this.material = new THREE.MeshStandardMaterial({
+    this.material = new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: 0.54,
-      metalness: 0,
+      roughness: 0.38,
+      metalness: 0.04,
+      sheen: 0.55,
+      sheenRoughness: 0.42,
+      sheenColor: new THREE.Color(0x5c4234),
       side: THREE.DoubleSide,
     });
 
@@ -27,7 +30,7 @@ export class HairSystem {
         #include <begin_vertex>
         vec2 gap = position.xz - hairContact.xz;
         float bend = hairForce * uv.x * (1.0 - smoothstep(0.0, 2.5, dot(gap, gap)));
-        transformed += vec3(uv.y * 0.07, 0.15, gap.y * 0.18) * bend;
+        transformed += vec3(uv.y * 0.11, 0.20, gap.y * 0.22) * bend;
       `);
     };
   }
@@ -41,8 +44,8 @@ export class HairSystem {
     // Merge ribbons in one draw. Baked surface samples let each lock follow
     // the scan independently, including the steep sides and receding temples.
     const light = quality === 'light';
-    const count = light ? 2300 : 4050;
-    const steps = light ? 7 : 10;
+    const count = light ? 2500 : 4800;
+    const steps = light ? 7 : 11;
     const vertexCount = count * (steps + 1) * 2;
     const positions = new Float32Array(vertexCount * 3);
     const normals = new Float32Array(vertexCount * 3);
@@ -58,52 +61,58 @@ export class HairSystem {
 
     while (number < count) {
       const side = Math.random() > 0.5 ? 1 : -1;
-      const baby = Math.random() < 0.18;
+      const wispy = Math.random() < 0.14;
+      const baby = !wispy && Math.random() < 0.16;
       const z0 = (Math.random() - 0.5) * 11.36 - 0.12;
       const width = partHalfWidth(z0);
       const reach = Math.sqrt(Math.max(0, 1 - ((z0 + 0.12) / 5.72) ** 2)) * 4.92;
-      const near = width * (baby ? 0.44 : 0.72) + Math.random() * 0.16;
-      const depth = baby ? 0.48 : Math.max(0.06, reach - near);
+      const near = width * (wispy ? 0.48 : baby ? 0.58 : 0.78) + Math.random() * 0.14;
+      const depth = baby ? 0.44 : wispy ? 0.65 : Math.max(0.06, reach - near);
       const dist = near + Math.pow(Math.random(), 2.1) * depth;
-      const clump = baby ? 2 : Math.floor(3 + Math.random() * 5);
-      const tint = 0.54 + Math.random() * 0.86;
-      const sweep = 0.14 * Math.sin(1.24 * z0) - 0.43 + 0.54 * Math.random();
+      const clump = wispy ? 2 : baby ? 2 : Math.floor(3 + Math.random() * 5);
+      const tint = 0.56 + Math.random() * 0.84;
+      const sweep = wispy
+        ? (0.55 + Math.random() * 0.45) * (Math.random() < 0.5 ? -1 : 1)
+        : 0.14 * Math.sin(1.24 * z0) - 0.43 + 0.54 * Math.random();
       const curl = (Math.random() - 0.52) * (baby ? 0.09 : 0.30);
 
       for (let j = 0; j < clump && number < count; j++, number++) {
-        const z = z0 + (Math.random() - 0.5) * 0.30;
-        const x = partCenterX(z) + side * (dist + (Math.random() - 0.5) * 0.21);
+        const z = z0 + (Math.random() - 0.5) * 0.28;
+        const x = partCenterX(z) + side * (dist + (Math.random() - 0.5) * 0.18);
         const rootWeight = crownWeight(x, z);
         if (rootWeight < 0.10) continue;
         const y = getScalpHeight(x, z);
-        const thin = (baby ? 0.006 : 0.012) * (0.78 + 0.54 * Math.random()) * (light ? 1.28 : 1);
-        const length = (baby ? 0.24 + 1.09 * Math.random() : 2.4 + 2.6 * Math.random()) * (0.5 + 0.5 * rootWeight);
-        const rise = (baby ? 0.08 : 0.21) * (0.5 + 0.85 * Math.random());
-        const slope = sweep + (Math.random() - 0.5) * (baby ? 0.68 : 0.21);
+        const thin = (wispy ? 0.0052 : baby ? 0.0058 : 0.0115) * (0.78 + 0.52 * Math.random()) * (light ? 1.24 : 1);
+        const length = (wispy ? 0.9 + 1.4 * Math.random() : baby ? 0.28 + 1.05 * Math.random() : 2.5 + 2.6 * Math.random()) * (0.5 + 0.5 * rootWeight);
+        const rise = (baby || wispy ? 0.09 : 0.22) * (0.5 + 0.85 * Math.random());
+        const slope = sweep + (Math.random() - 0.5) * (baby ? 0.55 : 0.20);
         const bend = curl + 0.065 * Math.random();
-        const shade = tint * (0.76 + 0.54 * Math.random());
-        const red = 0.043 * shade;
-        const green = 0.026 * shade;
-        const blue = 0.020 * shade;
+        const shade = tint * (0.78 + 0.52 * Math.random());
+        const red = 0.052 * shade;
+        const green = 0.032 * shade;
+        const blue = 0.023 * shade;
         let prevX = x, prevY = y, prevZ = z;
         for (let k = 0; k <= steps; k++) {
           const t = Math.pow(k / steps, 1.35);
           const run = t * length;
-          const px = x + side * run;
+          const arch = Math.sin(Math.min(1, t * 2.4) * Math.PI * 0.5);
+          const sweepRun = wispy ? run * (0.42 + 0.58 * arch) : run;
+          const px = x + side * sweepRun;
           const pz = z + run * slope + bend * Math.sin(t * 4.3) - run * run * z * 0.015;
           const fade = crownWeight(px, pz);
           if (fade < 0.04) break;
           const free = Math.min(1, run * 1.8);
           const edge = Math.min(1, fade * 3.5);
-          const lift = (0.002 + rise * Math.sin(t * Math.PI * 0.89) + 0.025 * free) * fade;
+          const rootTaper = Math.min(1, 0.30 + t * 4.8);
+          const lift = (0.002 + rise * Math.sin(t * Math.PI * 0.89) + 0.024 * free) * fade;
           const py = getScalpHeight(px, pz) + lift;
           getScalpNormal(px, pz, normal);
           if (k === 0) tangent.set(side, 0, slope);
           else tangent.set(px - prevX, py - prevY, pz - prevZ);
           tangent.normalize();
           across.crossVectors(tangent, normal).normalize();
-          const halfW = thin * (1.0 - t * t * 0.96) * edge * (0.38 + 0.62 * fade);
-          const value = (0.48 + free * 0.54) * (1 + 0.19 * Math.sin(t * 8 + z));
+          const halfW = thin * rootTaper * (1.0 - t * t * 0.96) * edge * (0.38 + 0.62 * fade);
+          const value = (0.36 + free * 0.64) * (1 + 0.19 * Math.sin(t * 8 + z));
           for (let s = -1; s <= 1; s += 2) {
             const offset = vi * 3;
             positions[offset] = px + across.x * s * halfW;

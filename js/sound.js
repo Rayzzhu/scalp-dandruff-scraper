@@ -46,6 +46,13 @@ export class SoundEngine {
       this.master.gain.value = this.enabled ? this.volume : 0;
       this.master.connect(this.ctx.destination);
       this._createNoiseBuffer();
+      try {
+        const silent = this.ctx.createBuffer(1, 1, 22050);
+        const s = this.ctx.createBufferSource();
+        s.buffer = silent;
+        s.connect(this.master);
+        s.start(0);
+      } catch {}
     }
     if (this.ctx.state !== 'running') {
       this.ctx.resume().catch(() => {});
@@ -203,6 +210,20 @@ export class SoundEngine {
     this._tone(523, 523, 0.32, 0.068);
     this._tone(784, 784, 0.42, 0.056, 0.085);
     this._tone(1046, 1046, 0.45, 0.04, 0.18);
+  }
+
+  playRareChime() {
+    if (!this._canPlay()) return;
+    this._tone(659, 659, 0.16, 0.075, 0.0);
+    this._tone(880, 880, 0.18, 0.072, 0.07);
+    this._tone(1318, 1318, 0.28, 0.062, 0.14);
+  }
+
+  playMilestone() {
+    if (!this._canPlay()) return;
+    this._tone(587, 587, 0.22, 0.075, 0.0);
+    this._tone(880, 880, 0.28, 0.065, 0.09);
+    this._tone(1174, 1174, 0.36, 0.055, 0.18);
   }
 
   setVacuumActive(active, level = 1) {
