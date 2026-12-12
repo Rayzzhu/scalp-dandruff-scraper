@@ -115,7 +115,7 @@ export class StripTool {
     this.group.visible = true;
     const large = sizeMode === 'large';
     this.isNose = zone === 'face';
-    this.halfW = this.isNose ? (large ? 2.40 : 1.95) : 1.38;
+    this.halfW = this.isNose ? (large ? 2.40 : 1.95) : (large ? 1.22 : 0.95);
     this.halfLen = this.isNose ? (large ? 1.32 : 1.12) : (large ? 3.8 : 2.9);
     this._buildContactSheet();
     if (this.isNose) this.plugs.pressUnderSheet((x, y) => this._coversNose(x, y));
