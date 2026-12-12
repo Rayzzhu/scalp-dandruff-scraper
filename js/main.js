@@ -66,6 +66,7 @@ class ScalpApp {
     this._lastPaint = 0;
 
     const isMobileViewport = window.innerWidth < 768 || (navigator.maxTouchPoints || 0) > 0;
+    this.isMobileViewport = isMobileViewport;
     this.canvas = document.getElementById('c');
     try {
       this.renderer = new THREE.WebGLRenderer({
@@ -80,8 +81,9 @@ class ScalpApp {
       return;
     }
 
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.6 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.35 : 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this._canvasRect = this.canvas.getBoundingClientRect();
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.95;
     this.renderer.shadowMap.enabled = true;
@@ -109,7 +111,7 @@ class ScalpApp {
     key.target.position.set(0, -4.2, 3.1);
     this.scene.add(key.target);
     key.castShadow = true;
-    const shadowRes = isMobileViewport ? 1024 : 2048;
+    const shadowRes = isMobileViewport ? 512 : 2048;
     key.shadow.mapSize.set(shadowRes, shadowRes);
     key.shadow.bias = -0.00018;
     key.shadow.normalBias = 0.022;
@@ -213,6 +215,14 @@ class ScalpApp {
     this._lastHudCounterAt = 0;
     this._lastDropAt = 0;
     this._lastMoveMs = performance.now();
+    this._lastMoveSampleMs = performance.now();
+    this._dragSpeedPx = 0;
+    this._pendingToolMove = null;
+    this._touchDownPos = { x: 0, y: 0 };
+    this._up = new THREE.Vector3(0, 1, 0);
+    this._countersEl = document.querySelector('.counters');
+    this._lastPulseAt = 0;
+    this._pulseTimer = null;
     this.aim = document.getElementById('aim');
     this._aimPoint = new THREE.Vector3();
     this._lastVacTickAt = 0;
@@ -306,7 +316,7 @@ class ScalpApp {
     this.face.reset(preset, this.state.settings);
     if (this._hairQuality !== this.state.settings.quality) {
       this._hairQuality = this.state.settings.quality;
-      this.hair.build(this._hairQuality);
+      this.hair.build(this._hairQuality, this.isMobileViewport);
     }
 
     const scalpCount = this.flakes.generate(preset, this.state.amountId, this.state.settings);
@@ -471,6 +481,7 @@ class ScalpApp {
     this._updateCameraProjection();
     this.inspect.resize();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this._canvasRect = this.canvas.getBoundingClientRect();
     this._needsStaticRender = true;
   }
 
@@ -738,9 +749,13 @@ class ScalpApp {
     this.grabbedPlug = null;
     this.stripDragArmed = false;
     this.prevHit = null;
+    this._pendingToolMove = null;
     this._lastPinchDist = 0;
     this.hair?.setDeflection(null, false);
     this.face?.setPress(null, null, false);
+    const now = performance.now();
+    this.face?.flush(now, true);
+    this.scalp?.flush(now, true);
     this.sound.setVacuumActive(false);
   }
 
@@ -795,6 +810,10 @@ class ScalpApp {
       this._pointerIsTouch = e.pointerType === 'touch';
       this.activePointerId = e.pointerId;
       this._lastMoveMs = performance.now();
+      this._lastMoveSampleMs = this._lastMoveMs;
+      this._dragSpeedPx = 0;
+      this._pendingToolMove = null;
+      this._touchDownPos = { x: e.clientX, y: e.clientY };
       const coords = this._effectiveToolCoords(e.clientX, e.clientY, e.pointerType);
       const hit = this._pickTool(coords, true);
       this._activeHit = !!hit;
@@ -867,37 +886,37 @@ class ScalpApp {
       if (this.state.phase !== 'extract' && this.state.phase !== 'care') return;
       const dragging = this.gestureMode === 'tool' && e.pointerId === this.activePointerId;
       if (!dragging && (this.gestureMode !== 'idle' || e.pointerType === 'touch')) return;
-      const coords = this._effectiveToolCoords(e.clientX, e.clientY, e.pointerType);
-      if (dragging && this._touchStart) {
-        if (Math.hypot(e.clientX - this.lastPtr.x, e.clientY - this.lastPtr.y) < 3) return;
-        this._startTouch();
-      }
+
+      const now = performance.now();
+      const dtMove = Math.max(1, now - this._lastMoveSampleMs);
+      const stepPx = prevPtr ? Math.hypot(e.clientX - prevPtr.x, e.clientY - prevPtr.y) : 0;
+      const instSpeed = (stepPx * 1000) / dtMove;
+      this._dragSpeedPx = THREE.MathUtils.lerp(this._dragSpeedPx, instSpeed, 0.45);
+      this._lastMoveSampleMs = now;
+
       if (dragging && this.stripDragArmed) {
+        if (this._touchStart) this._startTouch();
+        const coords = this._effectiveToolCoords(e.clientX, e.clientY, e.pointerType);
         this._peelStrip(coords.y);
+        this.lastPtr = { x: e.clientX, y: e.clientY };
         return;
       }
-      const hit = this._pickTool(coords);
-      this._activeHit = dragging && !!hit;
-      if (hit) {
-        if (this.lastHitZone !== hit.zone) this.prevHit = null;
-        this.lastHit.copy(hit.point);
-        this.lastHitNormal.copy(hit.normal);
-        this.lastHitZone = hit.zone;
-        if (this.gestureMode === 'tool' && e.pointerId === this.activePointerId) {
-          this._handleToolMove(hit.point, hit.normal, hit.zone);
-        }
-        this.prevHit = hit.point.clone();
-      } else if (dragging) {
-        this.prevHit = null;
-        this.hair.setDeflection(null, false);
-        this.aim.classList.add('hidden');
-      }
-      this.lastPtr = { x: e.clientX, y: e.clientY };
+
+      // Coalesce high-frequency pointermove events to once per animation frame
+      this._pendingToolMove = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        dragging,
+      };
     });
 
     const endPtr = (e) => {
       if (!this.pointers.delete(e.pointerId)) return;
-      if (e.type === 'pointerup' && e.pointerId === this.activePointerId) this._startTouch();
+      if (e.type === 'pointerup' && e.pointerId === this.activePointerId) {
+        if (this._pendingToolMove) this._processPendingToolMove();
+        this._startTouch();
+      }
       if (this.pointers.size === 0) {
         this._endActiveGesture();
       } else if (this.gestureMode === 'pinch' && this.pointers.size < 2) {
@@ -929,6 +948,37 @@ class ScalpApp {
     }, { passive: false });
   }
 
+  _processPendingToolMove() {
+    const m = this._pendingToolMove;
+    if (!m) return;
+    this._pendingToolMove = null;
+    if (this.inspect.active || this._camAnim || this.state.orbitMode) return;
+    if (this.state.phase !== 'extract' && this.state.phase !== 'care') return;
+    const dragging = m.dragging && this.gestureMode === 'tool';
+    const coords = this._effectiveToolCoords(m.clientX, m.clientY, m.pointerType);
+    if (dragging && this._touchStart) {
+      if (Math.hypot(m.clientX - this._touchDownPos.x, m.clientY - this._touchDownPos.y) < 3) return;
+      this._startTouch();
+    }
+    const hit = this._pickTool(coords);
+    this._activeHit = dragging && !!hit;
+    if (hit) {
+      if (this.lastHitZone !== hit.zone) this.prevHit = null;
+      this.lastHit.copy(hit.point);
+      this.lastHitNormal.copy(hit.normal);
+      this.lastHitZone = hit.zone;
+      if (dragging) {
+        this._handleToolMove(hit.point, hit.normal, hit.zone);
+      }
+      this.prevHit = hit.point.clone();
+    } else if (dragging) {
+      this.prevHit = null;
+      this.hair.setDeflection(null, false);
+      this.aim.classList.add('hidden');
+    }
+    this.lastPtr = { x: m.clientX, y: m.clientY };
+  }
+
   _startTouch() {
     if (!this._touchStart) return;
     const { point, normal, zone } = this._touchStart.hit;
@@ -948,15 +998,14 @@ class ScalpApp {
     if (this.state.phase !== 'extract') return hit;
     const tool = this.state.activeTool;
     if (hit.zone === 'face' && tool === 'extractor' && this._pointerIsTouch) {
-      // Hold on to the selected pore until the finger deliberately moves on.
-      const limit = THREE.MathUtils.clamp(0.16 / this.camera.zoom, 0.055, 0.22);
-      const held = this._snapTarget;
-      if (!held || held.removed || hit.point.distanceTo(held) > limit * 1.45) {
-        this._snapTarget = this.plugs.findNearestTarget(hit.point, limit);
-      }
-      if (this._snapTarget) {
-        hit.point.copy(this._snapTarget);
-        hit.normal.copy(this._snapTarget.normal);
+      // Smooth 1:1 finger tracking while dragging; gentle micro-magnetism only when slow/hovering
+      const limit = THREE.MathUtils.clamp(0.11 / this.camera.zoom, 0.045, 0.14);
+      const nearest = this.plugs.findNearestTarget(hit.point, limit);
+      this._snapTarget = nearest;
+      if (nearest && (initial || this._dragSpeedPx < 140)) {
+        const pull = initial ? 0.55 : 0.28 * (1 - this._dragSpeedPx / 140);
+        hit.point.lerp(nearest, pull);
+        hit.normal.lerp(nearest.normal, pull).normalize();
       }
     } else if (tool === 'tweezers' && initial) {
       const target = hit.zone === 'face'
@@ -986,18 +1035,29 @@ class ScalpApp {
   }
 
   _raycastHead(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect();
+    const rect = this._canvasRect || this.canvas.getBoundingClientRect();
     this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.ndc, this.camera);
-    const hits = this.raycaster.intersectObjects([this.scalp.mesh, this.face.mesh], false);
-    if (hits.length === 0) return null;
-    const h = hits[0];
-    const zone = h.object === this.face.mesh ? 'face' : 'scalp';
-    if (zone === 'face' && (h.point.z < 0 || h.point.y > -1 || h.point.y < -14.6 || Math.abs(h.point.x) > 5.4)) return null;
-    const normal = zone === 'face'
-      ? (h.normal || h.face.normal).clone().normalize()
-      : getScalpNormal(h.point.x, h.point.z);
+    const ray = this.raycaster.ray;
+    const faceHit = this.face.raycastRay(ray);
+    const scalpHit = this.scalp.raycastRay(ray);
+    let zone = null;
+    let h = null;
+    if (faceHit && scalpHit) {
+      if (faceHit.distance <= scalpHit.distance) { zone = 'face'; h = faceHit; }
+      else { zone = 'scalp'; h = scalpHit; }
+    } else if (faceHit) {
+      zone = 'face'; h = faceHit;
+    } else if (scalpHit) {
+      zone = 'scalp'; h = scalpHit;
+    }
+    if (!h) return null;
+    if (zone === 'face' && (h.point.z < 0 || h.point.y > -1 || h.point.y < -14.6 || Math.abs(h.point.x) > 5.4)) {
+      if (scalpHit) { zone = 'scalp'; h = scalpHit; }
+      else return null;
+    }
+    const normal = zone === 'face' ? h.normal : getScalpNormal(h.point.x, h.point.z);
     return { zone, point: h.point, normal, uv: h.uv || null };
   }
 
@@ -1312,11 +1372,12 @@ class ScalpApp {
       this.state.stats.scalpRemoved += items.length;
     }
 
-    const counters = document.querySelector('.counters');
-    if (counters) {
-      counters.classList.remove('pulse');
-      void counters.offsetWidth;
-      counters.classList.add('pulse');
+    const now = performance.now();
+    if (this._countersEl && now - this._lastPulseAt > 380) {
+      this._lastPulseAt = now;
+      this._countersEl.classList.add('pulse');
+      clearTimeout(this._pulseTimer);
+      this._pulseTimer = setTimeout(() => this._countersEl.classList.remove('pulse'), 240);
     }
 
     let newRecord = 0;
@@ -1376,8 +1437,7 @@ class ScalpApp {
     const el = document.getElementById('clean-flash');
     if (!el) return;
     el.classList.remove('active');
-    void el.offsetWidth;
-    el.classList.add('active');
+    requestAnimationFrame(() => el.classList.add('active'));
   }
 
   _showToast(msg, rare = false) {
@@ -2038,12 +2098,13 @@ class ScalpApp {
   }
 
   _applyQualityRuntime(val) {
-    const isMobile = window.innerWidth < 768 || (navigator.maxTouchPoints || 0) > 0;
-    const dprCap = val === 'light' ? 1.15 : isMobile ? 1.6 : 2.0;
+    const isMobile = this.isMobileViewport;
+    const dprCap = val === 'light' ? 1.15 : isMobile ? 1.35 : 2.0;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this._canvasRect = this.canvas.getBoundingClientRect();
     if (this.keyLight) {
-      const res = val === 'light' ? 512 : isMobile ? 1024 : 2048;
+      const res = val === 'light' || isMobile ? 512 : 2048;
       if (this.keyLight.shadow.mapSize.x !== res) {
         this.keyLight.shadow.mapSize.set(res, res);
         this.keyLight.shadow.map?.dispose();
@@ -2051,7 +2112,7 @@ class ScalpApp {
       }
     }
     if (this._hairQuality !== val) {
-      this.hair.build(val);
+      this.hair.build(val, isMobile);
       this._hairQuality = val;
     }
   }
@@ -2171,7 +2232,7 @@ class ScalpApp {
       if (u >= 1) this._camAnim = null;
     }
 
-    if (this._touchStart && now - this._touchStart.time >= 52) this._startTouch();
+    if (this._touchStart && now - this._touchStart.time >= 24) this._startTouch();
 
     if (this.state.phase === 'start') {
       this.contactRing.visible = false;
@@ -2191,6 +2252,7 @@ class ScalpApp {
       }
       this.towel.update(dt);
     } else if (this.state.phase === 'extract' && !this.inspect.active) {
+      this._processPendingToolMove();
       this.flakes.updateLoose(dt);
       this.plugs.update(dt);
       this.hair.update(dt);
@@ -2218,7 +2280,7 @@ class ScalpApp {
           this._lastPressAt = now;
           this._runExtractorAt(this.lastHit, 0.76);
         }
-        this.extractor.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.extractorDepth);
+        this.extractor.setAt(this.lastHit, this.lastHitNormal, activePress, this.state.toolOpts.extractorDepth, dt);
       } else if (tId === 'tissue') {
         this.tissue.setAt(this.lastHit, this.lastHitNormal, activePress);
       } else if (tId === 'comb') {
@@ -2242,7 +2304,7 @@ class ScalpApp {
       } else {
         this.contactRing.visible = true;
         this.contactRing.position.copy(this.lastHit).addScaledVector(this.lastHitNormal, 0.028);
-        this.contactRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), this.lastHitNormal);
+        this.contactRing.quaternion.setFromUnitVectors(this._up, this.lastHitNormal);
       }
 
       if (now - this._lastHudCounterAt > 120) {
@@ -2250,6 +2312,7 @@ class ScalpApp {
         this._lastHudCounterAt = now;
       }
     } else if (this.state.phase === 'care' && !this.inspect.active) {
+      this._processPendingToolMove();
       this.plugs.update(dt);
       this.hair.update(dt);
       this.face.update(dt);
@@ -2276,7 +2339,7 @@ class ScalpApp {
       this.contactRing.visible = !this.state.orbitMode && !this._pointerIsTouch && !this._camAnim;
       if (this.contactRing.visible) {
         this.contactRing.position.copy(this.lastHit).addScaledVector(this.lastHitNormal, 0.028);
-        this.contactRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), this.lastHitNormal);
+        this.contactRing.quaternion.setFromUnitVectors(this._up, this.lastHitNormal);
       }
     } else {
       this.contactRing.visible = false;
@@ -2287,7 +2350,9 @@ class ScalpApp {
     this.aim.classList.toggle('hidden', !showAim);
     if (showAim) {
       const p = this._aimPoint.copy(this.lastHit).project(this.camera);
-      this.aim.style.transform = `translate3d(${(p.x + 1) * this.canvas.clientWidth / 2}px,${(1 - p.y) * this.canvas.clientHeight / 2}px,0)`;
+      const cw = this._canvasRect ? this._canvasRect.width : this.canvas.clientWidth;
+      const ch = this._canvasRect ? this._canvasRect.height : this.canvas.clientHeight;
+      this.aim.style.transform = `translate3d(${(p.x + 1) * cw / 2}px,${(1 - p.y) * ch / 2}px,0)`;
       this.aim.classList.toggle('locked', !!(this._snapTarget || this.grabbedPlug || this.grabbedPlaque));
     }
     this.renderer.render(this.scene, this.camera);

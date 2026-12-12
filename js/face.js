@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { MeshBVH } from './bvh.js';
 
 const HEAD_SCALE = 3.55;
 const HEAD_OFFSET_X = 0.24;
@@ -240,7 +241,9 @@ export class FaceSystem {
     this.diffTex.anisotropy = 8;
 
     this.roughTex = new THREE.CanvasTexture(this.roughCanvas);
-    this.roughTex.anisotropy = 8;
+    this.roughTex.generateMipmaps = false;
+    this.roughTex.minFilter = THREE.LinearFilter;
+    this.roughTex.anisotropy = 4;
 
     this.normalTex = null;
     this.colImg = null;
@@ -282,7 +285,9 @@ export class FaceSystem {
     this._settings = null;
     this._dirtyDiff = false;
     this._dirtyRough = false;
+    this._dirtyRect = null;
     this._lastUpload = 0;
+    this.bvh = null;
     this._softCanvas = document.createElement('canvas');
     this._patchCanvas = document.createElement('canvas');
   }
@@ -335,6 +340,7 @@ export class FaceSystem {
 
       if (this.mesh.geometry) this.mesh.geometry.dispose();
       this.mesh.geometry = geo;
+      this.bvh = new MeshBVH(geo);
       this.mesh.visible = true;
       this.mesh.updateMatrixWorld(true);
 
@@ -345,6 +351,10 @@ export class FaceSystem {
       onProgress?.(1.0);
     })();
     return this._loadPromise;
+  }
+
+  raycastRay(ray) {
+    return this.bvh ? this.bvh.raycast(ray) : null;
   }
 
   // Bin front-facing triangles by projected XY bounds. Each lookup only
@@ -482,11 +492,41 @@ export class FaceSystem {
     this.roughCtx = this.roughCanvas.getContext('2d');
   }
 
-  _compositeDiffuse() {
+  _markDirtyRect(px, py, rad) {
     const s = this.texSize;
-    this.diffCtx.clearRect(0, 0, s, s);
-    this.diffCtx.drawImage(this.baseCanvas, 0, 0);
-    this.diffCtx.drawImage(this.stateCanvas, 0, 0);
+    const x0 = Math.max(0, Math.floor(px - rad - 2));
+    const y0 = Math.max(0, Math.floor(py - rad - 2));
+    const x1 = Math.min(s, Math.ceil(px + rad + 2));
+    const y1 = Math.min(s, Math.ceil(py + rad + 2));
+    if (x1 <= x0 || y1 <= y0) return;
+    if (!this._dirtyRect) {
+      this._dirtyRect = { x0, y0, x1, y1 };
+    } else {
+      if (x0 < this._dirtyRect.x0) this._dirtyRect.x0 = x0;
+      if (y0 < this._dirtyRect.y0) this._dirtyRect.y0 = y0;
+      if (x1 > this._dirtyRect.x1) this._dirtyRect.x1 = x1;
+      if (y1 > this._dirtyRect.y1) this._dirtyRect.y1 = y1;
+    }
+  }
+
+  _compositeDiffuse(full = false) {
+    const s = this.texSize;
+    if (full || !this._dirtyRect) {
+      this.diffCtx.clearRect(0, 0, s, s);
+      this.diffCtx.drawImage(this.baseCanvas, 0, 0);
+      this.diffCtx.drawImage(this.stateCanvas, 0, 0);
+      this._dirtyRect = null;
+      return;
+    }
+    const { x0, y0, x1, y1 } = this._dirtyRect;
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w > 0 && h > 0) {
+      this.diffCtx.clearRect(x0, y0, w, h);
+      this.diffCtx.drawImage(this.baseCanvas, x0, y0, w, h, x0, y0, w, h);
+      this.diffCtx.drawImage(this.stateCanvas, x0, y0, w, h, x0, y0, w, h);
+    }
+    this._dirtyRect = null;
   }
 
   _uvToPx(u, v) {
@@ -614,7 +654,7 @@ export class FaceSystem {
       rctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     }
 
-    this._compositeDiffuse();
+    this._compositeDiffuse(true);
     this.applyVisualSettings(settings);
     this.diffTex.needsUpdate = true;
     this.roughTex.needsUpdate = true;
@@ -639,6 +679,7 @@ export class FaceSystem {
     this.stateCtx.beginPath();
     this.stateCtx.arc(px, py, rad, 0, Math.PI * 2);
     this.stateCtx.fill();
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -664,6 +705,7 @@ export class FaceSystem {
     this.stateCtx.beginPath();
     this.stateCtx.arc(px, py, rad, 0, Math.PI * 2);
     this.stateCtx.fill();
+    this._markDirtyRect(px, py, Math.max(wipe, rad));
     this._dirtyDiff = true;
   }
 
@@ -677,6 +719,7 @@ export class FaceSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -691,6 +734,7 @@ export class FaceSystem {
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     this.stateCtx.restore();
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -704,6 +748,7 @@ export class FaceSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -737,6 +782,7 @@ export class FaceSystem {
     this.roughCtx.fillStyle = rg;
     this.roughCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
 
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
     this._dirtyRough = true;
   }
@@ -758,7 +804,7 @@ export class FaceSystem {
   }
 
   flush(nowMs, force = false) {
-    if (!force && nowMs - this._lastUpload < 45) return;
+    if (!force && nowMs - this._lastUpload < 100) return;
     if (this._dirtyDiff) {
       this._compositeDiffuse();
       this.diffTex.needsUpdate = true;

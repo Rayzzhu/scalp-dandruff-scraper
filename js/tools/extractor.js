@@ -205,9 +205,9 @@ export class ExtractorTool {
     return clone;
   }
 
-  setAt(pos, normal, pressed, depthMode = 'deep') {
+  setAt(pos, normal, pressed, depthMode = 'deep', dt = 0.016) {
     const target = pressed ? (depthMode === 'deep' ? 1 : 0.72) : 0;
-    this.pressure += (target - this.pressure) * 0.35;
+    this.pressure = THREE.MathUtils.damp(this.pressure, target, 26, dt);
     const hoverLift = 0.18 - this.pressure * 0.173;
     this.group.position.copy(pos).addScaledVector(normal, hoverLift);
     this.group.quaternion.setFromUnitVectors(this.up, normal);
