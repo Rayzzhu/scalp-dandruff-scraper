@@ -99,6 +99,7 @@ export class ScraperTool {
     this.residue = new ResidueLayer(false);
     this.model.add(this.residue.mesh);
     this._vibePhase = 0;
+    this._up = new THREE.Vector3(0, 1, 0);
   }
 
   addResidue(items) {
@@ -136,8 +137,7 @@ export class ScraperTool {
 
   setAt(pos, normal, pressed, vibeEnabled, dt = 0.016) {
     this.group.position.copy(pos).addScaledVector(normal, pressed ? 0.01 : 0.22);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-    this.group.quaternion.copy(q);
+    this.group.quaternion.setFromUnitVectors(this._up, normal);
 
     this.ledMat.emissiveIntensity = vibeEnabled ? 1.8 : 0.0;
     this.ledMat.color.setHex(vibeEnabled ? 0x45e3f2 : 0x6f6b67);

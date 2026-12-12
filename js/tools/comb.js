@@ -114,6 +114,7 @@ export class CombTool {
     this.model.add(this.residue.mesh);
     this._clothTex = createClothRibTexture();
     this._tilt = new THREE.Euler(-0.62, 0.06, -0.04);
+    this._up = new THREE.Vector3(0, 1, 0);
     this.model.rotation.copy(this._tilt);
   }
 
@@ -167,8 +168,7 @@ export class CombTool {
 
   setAt(pos, normal, pressed, depthMode) {
     this.group.position.copy(pos).addScaledVector(normal, pressed ? 0.015 : 0.24);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-    this.group.quaternion.copy(q);
+    this.group.quaternion.setFromUnitVectors(this._up, normal);
     this.model.rotation.x = pressed ? (depthMode === 'deep' ? -0.90 : -0.74) : -0.58;
     this.residue.update();
   }

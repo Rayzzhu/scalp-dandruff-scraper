@@ -35,7 +35,7 @@ export class HairSystem {
     };
   }
 
-  build(quality = 'regular') {
+  build(quality = 'regular', isMobile = false) {
     if (this.mesh) {
       this.group.remove(this.mesh);
       this.mesh.geometry.dispose();
@@ -44,8 +44,8 @@ export class HairSystem {
     // Merge ribbons in one draw. Baked surface samples let each lock follow
     // the scan independently, including the steep sides and receding temples.
     const light = quality === 'light';
-    const count = light ? 2500 : 4800;
-    const steps = light ? 7 : 11;
+    const count = isMobile ? (light ? 1900 : 2800) : (light ? 2500 : 4800);
+    const steps = isMobile ? (light ? 6 : 8) : (light ? 7 : 11);
     const vertexCount = count * (steps + 1) * 2;
     const positions = new Float32Array(vertexCount * 3);
     const normals = new Float32Array(vertexCount * 3);

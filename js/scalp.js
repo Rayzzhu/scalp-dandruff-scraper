@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { MeshBVH } from './bvh.js';
 
 export const SCALP_SPAN_X = 11.4;
 export const SCALP_SPAN_Z = 12.6;
@@ -311,7 +312,9 @@ export class ScalpSystem {
     this.diffTex.anisotropy = 8;
 
     this.roughTex = new THREE.CanvasTexture(this.roughCanvas);
-    this.roughTex.anisotropy = 8;
+    this.roughTex.generateMipmaps = false;
+    this.roughTex.minFilter = THREE.LinearFilter;
+    this.roughTex.anisotropy = 4;
 
     this.bumpTex = createMicroBumpTexture();
 
@@ -349,13 +352,20 @@ export class ScalpSystem {
     this._settings = null;
     this._dirtyDiff = false;
     this._dirtyRough = false;
+    this._dirtyRect = null;
     this._lastUpload = 0;
+    this.bvh = new MeshBVH(this.mesh.geometry);
+  }
+
+  raycastRay(ray) {
+    return this.bvh ? this.bvh.raycast(ray, (x, _y, z) => crownWeight(x, z) >= 0.12) : null;
   }
 
   fitToHead(geometry) {
     crown = rasterizeCrown(geometry);
     this.mesh.geometry.dispose();
     this.mesh.geometry = makeSurface();
+    this.bvh = new MeshBVH(this.mesh.geometry);
     this.group.add(createShortHair(geometry));
   }
 
@@ -378,12 +388,43 @@ export class ScalpSystem {
     this.roughCtx = this.roughCanvas.getContext('2d');
   }
 
-  _compositeDiffuse() {
+  _markDirtyRect(px, py, rad) {
     const s = this.texSize;
-    this.diffCtx.clearRect(0, 0, s, s);
-    this.diffCtx.drawImage(this.baseCanvas, 0, 0);
-    this.diffCtx.drawImage(this.stateCanvas, 0, 0);
-    this.diffCtx.drawImage(this.poreOverlayCanvas, 0, 0);
+    const x0 = Math.max(0, Math.floor(px - rad - 2));
+    const y0 = Math.max(0, Math.floor(py - rad - 2));
+    const x1 = Math.min(s, Math.ceil(px + rad + 2));
+    const y1 = Math.min(s, Math.ceil(py + rad + 2));
+    if (x1 <= x0 || y1 <= y0) return;
+    if (!this._dirtyRect) {
+      this._dirtyRect = { x0, y0, x1, y1 };
+    } else {
+      if (x0 < this._dirtyRect.x0) this._dirtyRect.x0 = x0;
+      if (y0 < this._dirtyRect.y0) this._dirtyRect.y0 = y0;
+      if (x1 > this._dirtyRect.x1) this._dirtyRect.x1 = x1;
+      if (y1 > this._dirtyRect.y1) this._dirtyRect.y1 = y1;
+    }
+  }
+
+  _compositeDiffuse(full = false) {
+    const s = this.texSize;
+    if (full || !this._dirtyRect) {
+      this.diffCtx.clearRect(0, 0, s, s);
+      this.diffCtx.drawImage(this.baseCanvas, 0, 0);
+      this.diffCtx.drawImage(this.stateCanvas, 0, 0);
+      this.diffCtx.drawImage(this.poreOverlayCanvas, 0, 0);
+      this._dirtyRect = null;
+      return;
+    }
+    const { x0, y0, x1, y1 } = this._dirtyRect;
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w > 0 && h > 0) {
+      this.diffCtx.clearRect(x0, y0, w, h);
+      this.diffCtx.drawImage(this.baseCanvas, x0, y0, w, h, x0, y0, w, h);
+      this.diffCtx.drawImage(this.stateCanvas, x0, y0, w, h, x0, y0, w, h);
+      this.diffCtx.drawImage(this.poreOverlayCanvas, x0, y0, w, h, x0, y0, w, h);
+    }
+    this._dirtyRect = null;
   }
 
   reset(preset, settings) {
@@ -544,7 +585,7 @@ export class ScalpSystem {
       rctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     }
 
-    this._compositeDiffuse();
+    this._compositeDiffuse(true);
     this.applyVisualSettings(settings);
     this.diffTex.needsUpdate = true;
     this.roughTex.needsUpdate = true;
@@ -561,6 +602,7 @@ export class ScalpSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -578,6 +620,7 @@ export class ScalpSystem {
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     this.stateCtx.restore();
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -595,6 +638,7 @@ export class ScalpSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
   }
 
@@ -636,6 +680,7 @@ export class ScalpSystem {
     this.roughCtx.fillStyle = rg;
     this.roughCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
 
+    this._markDirtyRect(px, py, rad);
     this._dirtyDiff = true;
     this._dirtyRough = true;
   }
@@ -647,7 +692,7 @@ export class ScalpSystem {
   }
 
   flush(nowMs, force = false) {
-    if (!force && nowMs - this._lastUpload < 45) return;
+    if (!force && nowMs - this._lastUpload < 100) return;
     if (this._dirtyDiff) {
       this._compositeDiffuse();
       this.diffTex.needsUpdate = true;
