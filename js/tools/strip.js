@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three.module.min.js';
+import { createRayHit } from '../bvh.js';
 import { partCenterX, getScalpHeight } from '../scalp.js';
 import { createCuppedFlakeGeo } from '../flakes.js';
 import { createKeratinPlugGeo, ResidueBatch } from '../plugs.js';
@@ -72,6 +73,8 @@ export class StripTool {
     this.noseCenterY = -8.05;
     this.geo = new THREE.PlaneGeometry(2, 2, COLS, ROWS);
     this.geo.attributes.position.setUsage(THREE.DynamicDrawUsage);
+    this.geo.attributes.normal.setUsage(THREE.DynamicDrawUsage);
+    this._surface = createRayHit();
     const cloth = makeClothTexture();
     this.mat = new THREE.MeshStandardMaterial({
       color: 0x504944, map: cloth, bumpMap: cloth, bumpScale: 0.005,
@@ -134,7 +137,7 @@ export class StripTool {
   }
 
   clearCaptured() {
-    this.capturedItems = [];
+    this.capturedItems.length = 0;
     this.cores.mesh.count = this.chips.mesh.count = 0;
   }
 
@@ -175,7 +178,7 @@ export class StripTool {
         const x = this.halfW * u;
         this._rest[k] = lerp(this._top[c], this._bottom[c], r / ROWS);
         depth[k] = this.isNose
-          ? (this.face?.sampleSurfacePoint(this.noseCenterX + x, this.noseCenterY + s)?.point.z ?? 7.4) + 0.074
+          ? (this.face?.sampleSurfacePoint(this.noseCenterX + x, this.noseCenterY + s, this._surface)?.point.z ?? 7.4) + 0.074
           : getScalpHeight(partCenterX(z) + x, z) + 0.105 + 0.12 * smoothstep(a, 0.36, 1);
       }
     }

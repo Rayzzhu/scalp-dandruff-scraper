@@ -9,6 +9,7 @@ export const STRINGS = {
     step3: '旋转头部切换',
     step4: '精华面膜护理',
     controlHint: '单指按住或拖动，工具位于指尖上方。双指捏合缩放，也可用鼠标拖动和滚轮缩放。点「转动头部」切换视角。',
+    gestureHint: '双指缩放 · 点左上角切换脸部和头顶',
     startZoneLabel: '开局视角',
     zoneFace: '脸部 · 黑头痘痘',
     zoneScalp: '头顶 · 刮头屑',
@@ -50,6 +51,8 @@ export const STRINGS = {
     albumNote: '查看工具、擦拭、拍落或撕下贴片时，有收获就会自动拍照。本机最多保留最近 12 张。',
     albumEmpty: '相册暂无照片，使用工具「查看 / 擦拭 / 拍落」或「撕拉贴」即可记录。',
     deleteAll: '全部删除',
+    deletePhoto: '删除此照片',
+    albumWriteFailed: '未能更新相册，原照片已保留。',
     before: '清理前',
     after: '清理后',
     summaryViewFace: '脸部对比',
@@ -109,8 +112,8 @@ export const STRINGS = {
       large: '加大/加长',
       reapply: '重贴',
       brushHint: '拖动扫落发丝碎屑',
-      peelHint: '按住拉手向上撕起',
-      drying: '贴合吸附中…',
+      peelHint: '按住拉手向上撕',
+      drying: '等贴片变干…',
     },
     inspect: {
       extractor: '粉刺针压圈 · 挤出角栓与痘液',
@@ -124,7 +127,7 @@ export const STRINGS = {
       noseStrip: '炭黑鼻贴 · 整片黑头林立',
       vacuum: '吸出集尘仓 · 吸入战果',
       sub: '拖动旋转，双指缩放 · 已存入相册',
-      subNotSaved: '拖动旋转，双指缩放 · 无法存入本机相册',
+      subNotSaved: '拖动旋转，双指缩放 · 本机存储不可用或已满，未保存',
       empty: '暂无收获，继续清理后再来看看',
       zoomOut: '缩小',
       zoomIn: '放大',
@@ -195,6 +198,7 @@ export const STRINGS = {
     step3: '頭を回して切替',
     step4: '美容液＆マスク',
     controlHint: '長押しやドラッグで指先の上の道具を操作。ピンチやホイールで拡大し、頭の回転ボタンで角度を変えます。',
+    gestureHint: 'ピンチで拡大 · 左上で顔と頭皮を切り替え',
     startZoneLabel: '開始エリア',
     zoneFace: '顔 · 黒ずみ＆ニキビ',
     zoneScalp: '頭皮 · フケ取り',
@@ -236,10 +240,12 @@ export const STRINGS = {
     albumNote: '道具やクロス、剥がしたパックに収穫があると、写真を自動保存します。端末には最新の12枚が残ります。',
     albumEmpty: 'まだ写真がありません。道具の「見る/拭く/落とす」や「パック」で記録できます。',
     deleteAll: 'すべて削除',
-    before: 'Before',
-    after: 'After',
-    summaryViewFace: '顔 Before/After',
-    summaryViewScalp: '頭皮 Before/After',
+    deletePhoto: 'この写真を削除',
+    albumWriteFailed: 'アルバムを更新できませんでした。元の写真は残っています。',
+    before: 'ケア前',
+    after: 'ケア後',
+    summaryViewFace: '顔の比較',
+    summaryViewScalp: '頭皮の比較',
     summary: {
       title: 'ケア記録',
       drag: '左右にスライドしてケア前後を比較',
@@ -251,8 +257,8 @@ export const STRINGS = {
     shareImage: '画像を共有',
     longPressSaveHint: '画像を長押しして端末に保存できます',
     playAgain: 'もう一度遊ぶ',
-    careStep1: 'Step 1/2 · 収れんセラム塗布',
-    careStep2: 'Step 2/2 · シートマスク＆マッサージ',
+    careStep1: '1/2 · 収れんセラムを塗る',
+    careStep2: '2/2 · シートマスクとマッサージ',
     toMassager: 'マスク / ブラシへ',
     toDropper: 'セラムに戻す',
     finishCare: 'ケア完了',
@@ -296,7 +302,7 @@ export const STRINGS = {
       reapply: '貼り直す',
       brushHint: 'ドラッグで髪上のフケを払う',
       peelHint: 'つまみを上に引いて剥がす',
-      drying: '密着中…',
+      drying: '乾くまで待ちましょう…',
     },
     inspect: {
       extractor: '圧出ループ · 押し出した角栓・芯',
@@ -310,7 +316,7 @@ export const STRINGS = {
       noseStrip: '小鼻パック · 角栓の森',
       vacuum: 'ダストカップ · 吸引結果',
       sub: 'ドラッグで回転、ピンチで拡大 · 保存済み',
-      subNotSaved: 'ドラッグで回転、ピンチで拡大 · 保存できませんでした',
+      subNotSaved: 'ドラッグで回転、ピンチで拡大 · 端末の空き容量や保存設定を確認してください',
       empty: 'まだ収穫がありません。ケアを続けてみましょう',
       zoomOut: '縮小',
       zoomIn: '拡大',
@@ -381,6 +387,7 @@ export const STRINGS = {
     step3: 'Turn Head 360°',
     step4: 'Serum & Mask',
     controlHint: 'Hold or drag to use the tool just above your finger. Pinch or scroll to zoom. Tap Turn Head to change the angle.',
+    gestureHint: 'Pinch to zoom · Tap Face or Scalp at top left',
     startZoneLabel: 'Starting View',
     zoneFace: 'Face · Blackheads & Pimples',
     zoneScalp: 'Crown · Scalp Dandruff',
@@ -391,7 +398,7 @@ export const STRINGS = {
     presetDry: 'Dry Winter Skin',
     presetOily: 'Strawberry Nose',
     presetExtreme: 'Heavy Breakouts',
-    clientScalpSuffix: "'s face & scalp",
+    clientScalpSuffix: ' · Face & scalp',
     amountLabel: 'Density',
     amtFew: 'Few',
     amtRegular: 'Regular',
@@ -422,6 +429,8 @@ export const STRINGS = {
     albumNote: 'Inspect a tool, cloth or strip with residue to save a photo automatically. Your 12 most recent photos stay on this device.',
     albumEmpty: 'No snapshots yet. Inspect a tool, wipe cloth, or peel a strip to save one.',
     deleteAll: 'Delete all',
+    deletePhoto: 'Delete photo',
+    albumWriteFailed: 'Could not update the album. Your photos are unchanged.',
     before: 'Before',
     after: 'After',
     summaryViewFace: 'Face Before/After',
@@ -482,7 +491,7 @@ export const STRINGS = {
       reapply: 'Re-apply',
       brushHint: 'Drag across hair to sweep debris',
       peelHint: 'Drag the tab up to peel',
-      drying: 'Bonding…',
+      drying: 'Wait for the strip to dry…',
     },
     inspect: {
       extractor: 'Comedone Loop · Expressed Plugs',
@@ -496,7 +505,7 @@ export const STRINGS = {
       noseStrip: 'Nose Pore Strip · Plug Forest',
       vacuum: 'Vacuum Chamber · Collected Haul',
       sub: 'Drag to rotate, pinch to zoom · Saved to Album',
-      subNotSaved: 'Drag to rotate, pinch to zoom · Could not save to Album',
+      subNotSaved: 'Drag to rotate, pinch to zoom · Storage full or unavailable. Photo not saved.',
       empty: 'Nothing collected yet. Keep going and check back.',
       zoomOut: 'Zoom out',
       zoomIn: 'Zoom in',
@@ -578,4 +587,20 @@ export function t(lang, key, vars = null) {
     }
   }
   return out;
+}
+
+// Earlier versions stored the text from the language active at capture.
+// Translate those known titles on display without overwriting saved captions.
+const captionKeys = new Map();
+for (const dict of Object.values(STRINGS)) {
+  for (const key of ['extractor', 'extractorWipe', 'tissue', 'comb', 'cloth', 'scraper', 'wipe', 'strip', 'noseStrip', 'vacuum']) {
+    captionKeys.set(dict.inspect[key], 'inspect.' + key);
+  }
+  captionKeys.set(dict.tools.tweezers.name, 'tools.tweezers.name');
+  captionKeys.set(dict.trophyLabel, 'trophyLabel');
+}
+
+export function trophyCaption(lang, caption) {
+  const key = captionKeys.get(caption);
+  return key ? t(lang, key) : caption || t(lang, 'trophyLabel');
 }

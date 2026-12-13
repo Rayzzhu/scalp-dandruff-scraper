@@ -1,12 +1,16 @@
 import * as THREE from '../vendor/three.module.min.js';
 
-// Crop the handle on purpose. These regions surround the working end in model space.
+// Pivot on the working edge and turn the collected side towards the camera.
+// Local Y/Z, pitch, yaw, roll. The two adhesives have different aspect ratios.
 const FOCUS = {
-  extractor: [0.20, -0.06, 0.14, -0.23, 0.24, -1.04],
-  tweezers: [0.34, -0.22, 0.54, -0.24, 0.15, 0.30],
-  comb: [1.23, -0.06, 0.74, -0.12, 0.12, 0.24],
-  scraper: [0.76, -0.06, 0.65, -0.15, 0.16, 0.20],
-  vacuum: [0.46, 0.65, 2.04, -0.36, 0.60, 0.24],
+  extractor: [0.04, 0, 2.05, -0.07, 2.84],
+  tweezers:  [-0.04, 0, -0.79, -0.44, 0.35],
+  comb:      [0.26, 0.04, 0.12, 0.36, 1.08],
+  scraper:   [0.20, 0.08, -0.46, -0.09, 0.16],
+  vacuum:    [1.12, 0.11, -0.26, 0.08, -0.23],
+  tissue:    [0, 0, -1.27, 0.08, -0.12],
+  noseStrip: [0.22, 0, 0.92, -0.15, 0.08],
+  strip:     [0.14, 0, 1.05, 0.09, -0.19],
 };
 
 function studioBackground() {
@@ -45,6 +49,7 @@ export class InspectController {
     this._savedOrientation = new THREE.Quaternion();
     this._studio = studioBackground();
     this._corners = [];
+    this._fitPoint = new THREE.Vector3();
     this._zoomIn = document.getElementById('inspect-zoom-in');
     this._zoomOut = document.getElementById('inspect-zoom-out');
     this._zoomValue = document.getElementById('inspect-zoom-value');
@@ -59,38 +64,31 @@ export class InspectController {
     this._onClose = onClose;
     document.getElementById('inspect-count').textContent = count > 0 ? '× ' + count : '';
     const focus = FOCUS[tool];
-    this.rotX = focus ? focus[5] : rotX;
-    this.rotY = focus ? rotY * 0.55 : rotY;
-    if (tool === 'tissue') {
-      // Its residue sits on the contact (negative Y) face.
-      object3D.rotation.set(-1.25, 0, 0);
-      this.rotX = 0.08;
-      this.rotY = 0.12;
-    }
-    const box = new THREE.Box3();
+    this.rotX = focus ? 0 : rotX;
+    this.rotY = focus ? 0 : rotY;
     if (focus) {
-      const [w, bottom, top, rear, front] = focus;
-      box.min.set(-w, bottom, rear);
-      box.max.set(w, top, front);
+      const [y, z, pitch, yaw, roll] = focus;
+      object3D.rotation.set(pitch, yaw, roll, 'ZXY');
+      object3D.position.set(0, -y, -z).multiply(object3D.scale).applyQuaternion(object3D.quaternion);
     } else {
-      // Geometry of the trophy is independent of the rotation used on the tool.
       object3D.updateMatrixWorld(true);
-      box.setFromObject(object3D);
+      object3D.position.sub(new THREE.Box3().setFromObject(object3D).getCenter(new THREE.Vector3()));
     }
-    const center = box.getCenter(new THREE.Vector3());
-    object3D.updateMatrix();
+
+    // Cache actual bounds once per inspection, including all instanced teeth
+    // and attached material. Avoid a single large, rotated world-axis box.
     this._corners.length = 0;
-    for (const x of [box.min.x, box.max.x]) {
-      for (const y of [box.min.y, box.max.y]) {
-        for (const z of [box.min.z, box.max.z]) {
-          const corner = new THREE.Vector3(x, y, z).sub(center);
-          if (focus) corner.applyQuaternion(object3D.quaternion);
-          this._corners.push(corner);
-        }
+    object3D.updateMatrixWorld(true);
+    object3D.traverseVisible((mesh) => {
+      if (!mesh.geometry || mesh.count === 0) return;
+      const owner = mesh.isInstancedMesh ? mesh : mesh.geometry;
+      if (!owner.boundingBox || mesh.isInstancedMesh) owner.computeBoundingBox();
+      const { min, max } = owner.boundingBox;
+      for (let i = 0; i < 8; i++) {
+        this._corners.push(new THREE.Vector3(i & 1 ? max.x : min.x,
+          i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).applyMatrix4(mesh.matrixWorld));
       }
-    }
-    if (focus) center.applyMatrix4(object3D.matrix);
-    object3D.position.sub(center);
+    });
     this.pivot.add(object3D);
     this.pivot.rotation.set(this.rotX, this.rotY, 0);
     this.group.visible = true;
@@ -103,25 +101,33 @@ export class InspectController {
     this.camera.quaternion.identity();
     this.zoom = 1;
     this.zoomBy(1);
-    this.resize();
   }
 
-  _fitDistance(aspect) {
-    const halfHeight = Math.tan(this.camera.fov * Math.PI / 360);
-    const heightMargin = aspect === 1 ? 0.88 : aspect > 1 ? 0.62 : 0.75;
+  _fit(camera, square) {
+    // Intersect the perspective frustum constraints for every corner.
+    // Reserve space above and below the live view for HUD controls.
+    const half = Math.tan(camera.fov * Math.PI / 360);
+    const kx = half * camera.aspect * 0.90;
+    const ky = half * (square ? 0.90 : camera.aspect > 1 ? 0.52 : 0.72);
+    let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
     let distance = 0.25;
-    const p = new THREE.Vector3();
     for (const corner of this._corners) {
-      p.copy(corner).applyQuaternion(this.pivot.quaternion);
-      const extent = Math.max(Math.abs(p.x) / (aspect * 0.90), Math.abs(p.y) / heightMargin);
-      distance = Math.max(distance, p.z + Math.max(0.2, extent / halfHeight));
+      const p = this._fitPoint.copy(corner).applyQuaternion(this.pivot.quaternion);
+      left = Math.min(left, p.x - kx * p.z);
+      right = Math.max(right, p.x + kx * p.z);
+      bottom = Math.min(bottom, p.y - ky * p.z);
+      top = Math.max(top, p.y + ky * p.z);
+      distance = Math.max(distance, p.z + 0.16);
     }
-    return distance;
+    distance = Math.max(distance, (right - left) / (2 * kx), (top - bottom) / (2 * ky));
+    // Zoom towards the catch instead of the centre of the handle.
+    const weight = 0.5 * (1 - THREE.MathUtils.smoothstep(camera.zoom, 1, 1.95));
+    camera.position.set(weight * (left + right), weight * (bottom + top), distance);
+    camera.updateMatrixWorld();
   }
 
   resize() {
-    if (!this.active) return;
-    this.camera.position.set(0, 0, this._fitDistance(this.camera.aspect));
+    if (this.active) this._fit(this.camera, false);
   }
 
   zoomBy(factor) {
@@ -129,6 +135,7 @@ export class InspectController {
     this.zoom = THREE.MathUtils.clamp(this.zoom * factor, 0.5, 3.5);
     this.camera.zoom = this.zoom;
     this.camera.updateProjectionMatrix();
+    this.resize();
     this._zoomValue.textContent = Math.round(this.zoom * 100) + '%';
     this._zoomIn.disabled = this.zoom >= 3.5;
     this._zoomOut.disabled = this.zoom <= 0.5;
@@ -146,17 +153,57 @@ export class InspectController {
     const camera = this.camera.clone();
     camera.aspect = 1;
     camera.zoom = 1;
-    camera.position.z = this._fitDistance(1);
+    camera.clearViewOffset();
     camera.updateProjectionMatrix();
-    this.renderer.render(this.scene, camera);
-    const src = this.renderer.domElement;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const ctx = c.getContext('2d');
+    this._fit(camera, true);
+    return this.captureJpeg(camera, size, size);
+  }
 
-    ctx.drawImage(src, 0, 0, src.width, src.height, 0, 0, size, size);
-    return c.toDataURL('image/jpeg', 0.88);
+  captureJpeg(camera, width, height) {
+    const renderer = this.renderer;
+    if (renderer.getContext().isContextLost()) return null;
+    // A shared display buffer, independent of the phone's aspect and pixel ratio.
+    // r170 treats ordinary render targets as linear intermediates. Select its
+    // display-output path for the same ACES curve and sRGB encoding as the canvas.
+    const w = Math.max(width, 640), h = Math.max(height, 512);
+    if (!this._target || this._target.width < w || this._target.height < h) {
+      this.releaseCapture();
+      this._target = new THREE.WebGLRenderTarget(w, h, {
+        colorSpace: THREE.SRGBColorSpace, internalFormat: 'RGBA8',
+        generateMipmaps: false, samples: renderer.capabilities.maxSamples >= 4 ? 2 : 0,
+      });
+      this._target.isXRRenderTarget = true;
+      this._pixels = new Uint8Array(w * h * 4);
+      this._canvas = document.createElement('canvas');
+    }
+    const previous = renderer.getRenderTarget();
+    try {
+      this._target.viewport.set(0, 0, width, height);
+      renderer.setRenderTarget(this._target);
+      renderer.render(this.scene, camera);
+      renderer.readRenderTargetPixels(this._target, 0, 0, width, height, this._pixels);
+    } finally {
+      renderer.setRenderTarget(previous);
+    }
+    const c = this._canvas;
+    const ctx = c.getContext('2d');
+    if (!this._image || c.width !== width || c.height !== height) {
+      c.width = width;
+      c.height = height;
+      this._image = ctx.createImageData(width, height);
+      // Cache flipped row views until the export dimensions change.
+      const stride = width * 4;
+      this._rows = Array.from({ length: height }, (_, y) =>
+        this._pixels.subarray((height - y - 1) * stride, (height - y) * stride));
+    }
+    for (let y = 0; y < height; y++) this._image.data.set(this._rows[y], y * width * 4);
+    ctx.putImageData(this._image, 0, 0);
+    return c.toDataURL('image/jpeg', 0.92);
+  }
+
+  releaseCapture() {
+    this._target?.dispose();
+    this._target = this._canvas = this._pixels = this._image = this._rows = null;
   }
 
   clearPivot() {
@@ -177,6 +224,7 @@ export class InspectController {
     this.camera.position.copy(this._savedCamPos);
     this.camera.quaternion.copy(this._savedOrientation);
     this.camera.zoom = this._savedZoom;
+    this.camera.updateMatrixWorld();
     this.camera.updateProjectionMatrix();
     this.scene.background = this._savedBackground;
     const cb = this._onClose;

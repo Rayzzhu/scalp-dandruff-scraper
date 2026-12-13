@@ -24,13 +24,13 @@
 - **脸部 × 头皮全头部一体式 3D 体验**
   - 一键点击左上角「**脸部 / 头顶**」快捷切换，或开启「**转动头部**」水平环绕 360°、上下调节俯仰角，从鼻翼、脸颊平滑过渡到发际线与头顶发缝。
   - **脸部微距系统**：立体鼻梁、鼻头、鼻翼沟与闭合双眸；含深浅不一的**黑头角栓**（挤压时淡黄色根部可见地滑出毛孔并留下微孔）、**细小脂质栓**、**可拔除深层长角栓/带毛角栓**，以及按压时鼓起、释放后回缩的 **3D 白头痘痘**。
-  - **头顶去屑系统**：标准档最多 4,050 根渐细 3D 发丝、沿扫描曲面生长的鬓角和后枕短发，以及贴附发根的薄片（干性细屑、发根蜡质粒、薄片翘边顽固痂片、发根屑鞘）。
+  - **头顶去屑系统**：手机标准档最多 2,800 根、轻量档最多 1,900 根渐细 3D 发丝、沿扫描曲面生长的鬓角和后枕短发，以及贴附发根的薄片（干性细屑、发根蜡质粒、薄片翘边顽固痂片、发根屑鞘）。
 - **三阶段完整 Spa 流程**
   1. **全脸与头皮热毛巾软化**：双区域 3D 针织热毛巾与上升蒸汽软化毛孔角栓与顽固头屑，揭开毛巾时自动拍摄双区域「清理前」对比照。
   2. **8 种 3D 专业清理工具**：
      - **粉刺针压圈**（脸部）：挤压黑头滑出毛孔、戳破成熟白头痘痘；支持「查看 / 擦拭」收集物。
      - **柔湿巾**（脸部）：轻柔擦净挤出的松散角栓与痘液。
-     - **密齿刮屑梳**（头皮）：34 齿玳瑁梳顺发缝刮屑，支持「拍落」到黑色理发布。
+     - **密齿刮屑梳**（头皮）：38 齿玳瑁梳顺发缝刮屑，支持「拍落」到黑色理发布。
      - **金属刮铲**（通用）：鼻头铲油去角栓 / 头皮整片铲除大块，支持「震动喷雾」。
      - **精密镊子**（通用）：慢拉整根拔出深层长黑头或大块痂片并刷新 `最长完整物 (mm)`，过快则会折断。
      - **黑头吸尘器**（通用）：烟熏透明集尘仓三档吸力，实时吸入黑头角栓与散落碎屑。
@@ -38,8 +38,8 @@
      - **软毛清扫刷**（头皮）：胡桃木软刷扫除发丝碎屑与浮油。
   3. **精华收敛与舒缓护理**：琥珀滴管涂抹收敛精华（脸部/头皮同步淡化泛红），脸部可敷上水凝舒缓鼻颊膜，头顶可用硅胶按摩梳打圈按摩。
 - **结算对照卡与本地相册**
-  - 特写中单指拖动旋转，双指捏合或点加减按钮缩放。有收获时才写入本机相册。
-  - 结算卡片支持左右滑动分隔线，切换查看「**脸部对比** / **头皮对比**」Before/After，展示 3D 战利品特写与完整统计，支持手机端分享或长按保存高清结果图。
+  - 特写中单指拖动旋转，双指捏合或点加减按钮缩放。有收获时才写入本机相册。相册保留最近 12 张 512×512 方形特写，点开可单张删除。浏览器存储不可用时保留原照片。
+  - 结算卡片支持左右滑动分隔线，切换查看「**脸部对比** / **头皮对比**」Before/After，展示 3D 战利品特写与完整统计，支持手机端分享或长按保存宽 1,080 像素的 PNG 结果图。
 
 ### 🎮 操作指南
 
@@ -72,12 +72,12 @@ node server.mjs
 - **Unified Rotatable Face + Scalp 3D Head**
   - Tap **Face / Scalp** in the HUD for an instant smooth camera transition, or toggle **Turn head** (or right-drag) to orbit smoothly between the nose/cheeks and the crown hair parting.
   - **Facial Blemish Physics**: Sculpted macro nose, alae, cheeks & brow with flush dark-tipped **blackheads** that visibly slide out of pores when squeezed, fine **sebaceous filaments**, **deep long plugs** (pull slowly with tweezers to keep intact!), and raised 3D **whitehead pimples** that swell and pop cleanly.
-  - **Scalp Dandruff System**: Up to 4,050 tapered 3D strands plus short temple and nape hairs sampled on the head scan framing an organic hair parting populated with millimeter-scale dry flakes, waxy grains, peeling plaques, and root sheaths.
+  - **Scalp Dandruff System**: Up to 2,800 tapered 3D strands on mobile (1,900 in light mode) plus short temple and nape hairs sampled on the head scan framing an organic hair parting populated with millimeter-scale dry flakes, waxy grains, peeling plaques, and root sheaths.
 - **Complete 3-Phase Spa Flow & 8 Sculpted Tools**
   1. **Dual-Area Steamed Towel**: Conformed terrycloth towels over both face and scalp with rising steam; captures canonical Before snapshots for both Face and Scalp when removed.
   2. **8 Tools**: **Comedone Loop**, **Wet Tissue**, **Fine Comb**, **Metal Spatula** (with Vibe mist), **Precision Tweezers**, **Pore Vacuum**, **Charcoal Strip** (butterfly nose strip on Face / parting strip on Scalp), and **Soft Brush**.
   3. **Care Phase**: Amber **Serum Dropper** + **Hydrating Nose/Cheek Sheet Mask** (Face) / **Silicone Massager** (Scalp).
-- **Trophy inspection and comparison** — Rotate and pinch to inspect a catch, revisit the latest 12 photos locally, then slide the divider to compare each area. Save a PNG or share from the mobile preview.
+- **Trophy inspection and comparison** — Rotate and pinch to inspect a catch, review or individually delete the latest 12 square photos in the local album, then slide the divider to compare each area. Save a 1,080-pixel-wide PNG or share from the mobile preview.
 
 ### 📁 Project Structure
 
@@ -91,6 +91,7 @@ node server.mjs
 │   └── upload-cf-assets.mjs   # Cloudflare Pages Direct Upload script
 └── js/
     ├── main.js                # Renderer, dual-zone camera/orbit, pointer state machine
+    ├── bvh.js                 # Flat triangle BVH with reusable ray hits
     ├── face.js                # Scan loader, projected triangle index, skin shading and dynamic pore textures
     ├── plugs.js               # Blackheads, filaments, deep plugs & poppable pimples
     ├── scalp.js               # Curved scalp geometry + multi-layer dynamic skin canvas

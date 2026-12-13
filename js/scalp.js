@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { SkinTexture } from './face.js';
 import { MeshBVH } from './bvh.js';
 
 export const SCALP_SPAN_X = 11.4;
@@ -55,6 +56,10 @@ export function crownWeight(x, z) {
   return 1 - THREE.MathUtils.smoothstep(r, edge - 0.114, edge);
 }
 
+function hitCrown(x, _y, z) {
+  return crownWeight(x, z) >= 0.12;
+}
+
 export function partCenterX(z) {
   return (
     0.22 * Math.sin(z * 0.42 + 0.35) +
@@ -108,8 +113,11 @@ export function getScalpNormal(x, z, out = new THREE.Vector3()) {
 
 export function projectToScalp(x, z, offset = 0, out = new THREE.Vector3()) {
   const y = getScalpHeight(x, z);
-  const n = getScalpNormal(x, z);
-  out.set(x, y, z).addScaledVector(n, offset);
+  if (!offset) return out.set(x, y, z);
+  getScalpNormal(x, z, out).multiplyScalar(offset);
+  out.x += x;
+  out.y += y;
+  out.z += z;
   return out;
 }
 
@@ -179,7 +187,8 @@ function shortHairDensity(x, y, z) {
   const front = THREE.MathUtils.smoothstep(z, 4.3, 6.25);
   const peak = Math.exp(-((x / 1.5) ** 2));
   const edge = -4.95 - 3.75 * rear + 3.45 * temple
-    - 0.42 * peak * front + 0.14 * Math.sin(x * 2.8 + z) + 0.10 * Math.cos(z * 4 - x);
+    - 0.37 * peak * front + 0.14 * Math.sin(x * 2.8 + z) + 0.10 * Math.cos(z * 4 - x)
+    + 0.06 * Math.sin(9.4 * x - 2 * z);
   const fade = 3.45 + 1.6 * rear - 1.98 * temple;
   const ears = 1 - THREE.MathUtils.smoothstep(side, 5.55, 5.91);
   const part = THREE.MathUtils.smoothstep(Math.abs(x - partCenterX(z)), 0.10, 0.74);
@@ -204,7 +213,7 @@ function createShortHair(geometry) {
     if (y < -9 || y > 1.22) continue;
     const density = shortHairDensity(x, y, z);
     const shade = 1.3 - density * 0.48;
-    baseColors.set([0.036 * shade, 0.022 * shade, 0.017 * shade, 0.985 * density], i * 4);
+    baseColors.set([0.040 * shade, 0.022 * shade, 0.015 * shade, 0.985 * density], i * 4);
   }
 
   for (let i = 0; i < indices.length; i += 3) {
@@ -221,18 +230,23 @@ function createShortHair(geometry) {
       if (u + v > 1) { u = 1 - u; v = 1 - v; }
       root.copy(a).multiplyScalar(1 - u - v).addScaledVector(b, u).addScaledVector(c, v);
       const { x, y, z } = root;
-      if (y > -0.05 && crownWeight(x, z) > 0.96) continue;
-      const density = shortHairDensity(x, y, z);
+      const cover = THREE.MathUtils.smoothstep(y, -0.45, 0.30)
+        * THREE.MathUtils.smoothstep(crownWeight(x, z), 0.43, 0.98);
+      const density = shortHairDensity(x, y, z) * (1 - cover);
       if (Math.random() > Math.sqrt(density) || density < 0.006) continue;
       // The direction winds away from the part and down around each ear.
-      const side = x < 0 ? -1 : 1;
+      const side = x < partCenterX(z) ? -1 : 1;
       const front = THREE.MathUtils.smoothstep(z, 2.8, 6);
-      flow.set(side * (0.13 + 0.94 * front) + Math.random() * 0.36 - 0.18,
-        -1 + front * 0.78, -0.62 + Math.random() * 0.42);
+      const forehead = front * (1 - THREE.MathUtils.smoothstep(Math.abs(x), 2.5, 5.35));
+      // Forehead baby hairs sweep back into the part. At the temples they
+      // gradually turn down towards the ears instead of making horizontal bars.
+      flow.set(side * (0.17 + 0.60 * front) + Math.random() * 0.46 - 0.23,
+        -1 + front * 0.42 + forehead * 1.15 + (Math.random() - 0.5) * 0.54,
+        -0.72 + Math.random() * 0.46);
       flow.projectOnPlane(normal).normalize();
       across.crossVectors(flow, normal).normalize();
       const len = (0.08 + 0.54 * density ** 1.7) * (0.58 + 0.71 * Math.random());
-      const w = (0.006 + 0.010 * Math.random()) * (0.77 + density * 0.23);
+      const w = (0.005 + 0.010 * Math.random()) * (0.68 + density * 0.32);
       const shade = 0.48 + Math.random() * 0.94;
       for (let step = 0; step < 3; step++) {
         const offset = (step === 0 ? -w : step === 1 ? w : 0);
@@ -244,7 +258,7 @@ function createShortHair(geometry) {
           z + flow.z * d + normal.z * h + across.z * offset);
         normals.push(normal.x, normal.y, normal.z);
         colors.push(0.042 * shade, 0.025 * shade, 0.019 * shade,
-          (step === 2 ? 0.39 : 0.87) * Math.sqrt(density));
+          (step === 2 ? 0.12 : 0.89) * Math.sqrt(density));
       }
     }
   }
@@ -295,27 +309,19 @@ function makeSurface() {
 }
 
 export class ScalpSystem {
-  constructor() {
+  constructor(renderer = null) {
     this.group = new THREE.Group();
 
     this.texSize = 1;
     this.baseCanvas = document.createElement('canvas');
     this.stateCanvas = document.createElement('canvas');
-    this.poreOverlayCanvas = document.createElement('canvas');
     this.diffCanvas = document.createElement('canvas');
     this.roughCanvas = document.createElement('canvas');
 
     this._setCanvasSizes(this.texSize);
 
-    this.diffTex = new THREE.CanvasTexture(this.diffCanvas);
-    this.diffTex.colorSpace = THREE.SRGBColorSpace;
-    this.diffTex.anisotropy = 8;
-
-    this.roughTex = new THREE.CanvasTexture(this.roughCanvas);
-    this.roughTex.generateMipmaps = false;
-    this.roughTex.minFilter = THREE.LinearFilter;
-    this.roughTex.anisotropy = 4;
-
+    this.diffTex = new SkinTexture(this.diffCanvas, renderer, this.baseCanvas, this.stateCanvas);
+    this.roughTex = new SkinTexture(this.roughCanvas, renderer);
     this.bumpTex = createMicroBumpTexture();
 
     this.material = new THREE.MeshPhysicalMaterial({
@@ -334,7 +340,9 @@ export class ScalpSystem {
       sheenRoughness: 0.65,
     });
 
-    this.mesh = new THREE.Mesh(makeSurface(), this.material);
+    // The world remains hidden until fitToHead. Avoid constructing and indexing
+    // a full, temporary 120×120 procedural cap before the scan is available.
+    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.material);
     this.mesh.renderOrder = -2;
     this.mesh.raycast = function (raycaster, hits) {
       const first = hits.length;
@@ -350,23 +358,31 @@ export class ScalpSystem {
 
     this._preset = null;
     this._settings = null;
-    this._dirtyDiff = false;
-    this._dirtyRough = false;
-    this._dirtyRect = null;
     this._lastUpload = 0;
-    this.bvh = new MeshBVH(this.mesh.geometry);
+    this.bvh = null;
   }
 
-  raycastRay(ray) {
-    return this.bvh ? this.bvh.raycast(ray, (x, _y, z) => crownWeight(x, z) >= 0.12) : null;
+  raycastRay(ray, out = null) {
+    return this.bvh ? this.bvh.raycast(ray, hitCrown, out) : null;
   }
 
   fitToHead(geometry) {
+    if (this._shortHair) {
+      this.group.remove(this._shortHair);
+      const [bed, tips] = this._shortHair.children;
+      // Positions and normals belong to the scan and may still be in use.
+      bed.geometry.deleteAttribute('position');
+      bed.geometry.deleteAttribute('normal');
+      bed.geometry.dispose();
+      tips.geometry.dispose();
+      tips.material.dispose();
+    }
     crown = rasterizeCrown(geometry);
     this.mesh.geometry.dispose();
     this.mesh.geometry = makeSurface();
     this.bvh = new MeshBVH(this.mesh.geometry);
-    this.group.add(createShortHair(geometry));
+    this._shortHair = createShortHair(geometry);
+    this.group.add(this._shortHair);
   }
 
   _setCanvasSizes(size) {
@@ -374,7 +390,6 @@ export class ScalpSystem {
     for (const c of [
       this.baseCanvas,
       this.stateCanvas,
-      this.poreOverlayCanvas,
       this.diffCanvas,
       this.roughCanvas,
     ]) {
@@ -383,48 +398,7 @@ export class ScalpSystem {
     }
     this.baseCtx = this.baseCanvas.getContext('2d', { willReadFrequently: true });
     this.stateCtx = this.stateCanvas.getContext('2d');
-    this.poreCtx = this.poreOverlayCanvas.getContext('2d');
-    this.diffCtx = this.diffCanvas.getContext('2d');
     this.roughCtx = this.roughCanvas.getContext('2d');
-  }
-
-  _markDirtyRect(px, py, rad) {
-    const s = this.texSize;
-    const x0 = Math.max(0, Math.floor(px - rad - 2));
-    const y0 = Math.max(0, Math.floor(py - rad - 2));
-    const x1 = Math.min(s, Math.ceil(px + rad + 2));
-    const y1 = Math.min(s, Math.ceil(py + rad + 2));
-    if (x1 <= x0 || y1 <= y0) return;
-    if (!this._dirtyRect) {
-      this._dirtyRect = { x0, y0, x1, y1 };
-    } else {
-      if (x0 < this._dirtyRect.x0) this._dirtyRect.x0 = x0;
-      if (y0 < this._dirtyRect.y0) this._dirtyRect.y0 = y0;
-      if (x1 > this._dirtyRect.x1) this._dirtyRect.x1 = x1;
-      if (y1 > this._dirtyRect.y1) this._dirtyRect.y1 = y1;
-    }
-  }
-
-  _compositeDiffuse(full = false) {
-    const s = this.texSize;
-    if (full || !this._dirtyRect) {
-      this.diffCtx.clearRect(0, 0, s, s);
-      this.diffCtx.drawImage(this.baseCanvas, 0, 0);
-      this.diffCtx.drawImage(this.stateCanvas, 0, 0);
-      this.diffCtx.drawImage(this.poreOverlayCanvas, 0, 0);
-      this._dirtyRect = null;
-      return;
-    }
-    const { x0, y0, x1, y1 } = this._dirtyRect;
-    const w = x1 - x0;
-    const h = y1 - y0;
-    if (w > 0 && h > 0) {
-      this.diffCtx.clearRect(x0, y0, w, h);
-      this.diffCtx.drawImage(this.baseCanvas, x0, y0, w, h, x0, y0, w, h);
-      this.diffCtx.drawImage(this.stateCanvas, x0, y0, w, h, x0, y0, w, h);
-      this.diffCtx.drawImage(this.poreOverlayCanvas, x0, y0, w, h, x0, y0, w, h);
-    }
-    this._dirtyRect = null;
   }
 
   reset(preset, settings) {
@@ -439,11 +413,22 @@ export class ScalpSystem {
     }
 
     const s = this.texSize;
-    const bctx = this.baseCtx;
-    const sctx = this.stateCtx;
-    const pctx = this.poreCtx;
-    const rctx = this.roughCtx;
+    if (this._baseTint !== preset.skinTint || this._baseSize !== s) {
+      this._paintBase(preset);
+      this._baseTint = preset.skinTint;
+      this._baseSize = s;
+    }
+    this.stateCtx.clearRect(0, 0, s, s);
+    this._paintOil(settings);
+    this.applyVisualSettings(settings);
+    this.diffTex.reset();
+    this.roughTex.reset();
+    this._lastUpload = 0;
+  }
 
+  _paintBase(preset) {
+    const s = this.texSize;
+    const bctx = this.baseCtx;
     // 1. Base dermal tone + mottled capillary/warmth variation
     bctx.fillStyle = preset.skinTint;
     bctx.fillRect(0, 0, s, s);
@@ -513,11 +498,9 @@ export class ScalpSystem {
     }
     bctx.restore();
 
-    // 2. Clear dynamic state layer (redness + plaque shadows)
-    sctx.clearRect(0, 0, s, s);
-
-    // 3. Sharp persistent dermal pores & follicle openings
-    pctx.clearRect(0, 0, s, s);
+    // Bake the permanent pores once. Dynamic shadows and redness remain on
+    // their own canvas so wiping does not blur the follicle openings.
+    const pctx = this.baseCtx;
     const poreScale = s / 1024;
     for (let i = 0; i < 2400; i++) {
       const worldX = (Math.random() - 0.5) * SCALP_SPAN_X * 0.95;
@@ -558,7 +541,13 @@ export class ScalpSystem {
       }
     }
 
-    // 4. Roughness map: oily sebum sheen concentrated along parting & hair roots
+  }
+
+  _paintOil(settings) {
+    const s = this.texSize;
+    const poreScale = s / 1024;
+    const rctx = this.roughCtx;
+    // Concentrate oil along the parting and hair roots.
     const oil = settings.oilSheen;
     const baseRough = Math.round(THREE.MathUtils.lerp(218, 99, oil));
     const oilBand = rctx.createLinearGradient(0, 0, s, 0);
@@ -585,10 +574,6 @@ export class ScalpSystem {
       rctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     }
 
-    this._compositeDiffuse(true);
-    this.applyVisualSettings(settings);
-    this.diffTex.needsUpdate = true;
-    this.roughTex.needsUpdate = true;
   }
 
   addPlaqueShadow(worldX, worldZ, radiusWorld = 0.35) {
@@ -602,8 +587,7 @@ export class ScalpSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   clearPlaqueShadow(worldX, worldZ, radiusWorld = 0.42) {
@@ -620,8 +604,7 @@ export class ScalpSystem {
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     this.stateCtx.restore();
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   addRednessSpot(worldX, worldZ, radiusWorld = 0.55, strength = 0.4) {
@@ -638,8 +621,7 @@ export class ScalpSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   cleanOilAt(worldX, worldZ, radiusWorld = 0.85, amount = 0.35) {
@@ -653,7 +635,7 @@ export class ScalpSystem {
     g.addColorStop(1, 'rgba(206, 206, 206, 0)');
     this.roughCtx.fillStyle = g;
     this.roughCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-    this._dirtyRough = true;
+    this.roughTex.mark(px, py, rad);
   }
 
   hydrateAt(worldX, worldZ, radiusWorld = 1.1, amount = 0.32) {
@@ -680,9 +662,8 @@ export class ScalpSystem {
     this.roughCtx.fillStyle = rg;
     this.roughCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
 
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
-    this._dirtyRough = true;
+    this.diffTex.mark(px, py, rad);
+    this.roughTex.mark(px, py, rad);
   }
 
   applyVisualSettings(settings) {
@@ -692,16 +673,10 @@ export class ScalpSystem {
   }
 
   flush(nowMs, force = false) {
-    if (!force && nowMs - this._lastUpload < 100) return;
-    if (this._dirtyDiff) {
-      this._compositeDiffuse();
-      this.diffTex.needsUpdate = true;
-      this._dirtyDiff = false;
-    }
-    if (this._dirtyRough) {
-      this.roughTex.needsUpdate = true;
-      this._dirtyRough = false;
-    }
-    this._lastUpload = nowMs;
+    if (!this.diffTex.pending && !this.roughTex.pending) return;
+    if (!force && nowMs - this._lastUpload < 64) return;
+    this.diffTex.flush();
+    this.roughTex.flush();
+    this._lastUpload = Number.isFinite(nowMs) ? nowMs : performance.now();
   }
 }

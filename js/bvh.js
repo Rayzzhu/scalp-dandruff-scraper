@@ -3,6 +3,12 @@ import * as THREE from '../vendor/three.module.min.js';
 const LEAF_SIZE = 8;
 const MAX_DEPTH = 28;
 
+// Supply one per independent ray consumer. Omitting the output argument gives
+// callers a durable result, including its vectors, even across later raycasts.
+export function createRayHit() {
+  return { distance: Infinity, point: new THREE.Vector3(), normal: new THREE.Vector3(), uv: new THREE.Vector2() };
+}
+
 // Lightweight flat-array binary AABB BVH with zero-allocation ray traversal.
 export class MeshBVH {
   constructor(geometry) {
@@ -14,7 +20,9 @@ export class MeshBVH {
     const idxAttr = geometry.index;
     const triCount = idxAttr ? (idxAttr.count / 3) | 0 : (posAttr.count / 3) | 0;
     this.triCount = triCount;
-    this.triVerts = new Uint32Array(triCount * 3);
+    // Static meshes already have packed index buffers. Share these like the positions.
+    const indices = idxAttr && !idxAttr.isInterleavedBufferAttribute && idxAttr.itemSize === 1 ? idxAttr.array : null;
+    this.triVerts = indices || new Uint32Array(triCount * 3);
     this.triOrder = new Uint32Array(triCount);
 
     const triMin = new Float32Array(triCount * 3);
@@ -28,9 +36,11 @@ export class MeshBVH {
       const a = idxAttr ? idxAttr.getX(t3) : t3;
       const b = idxAttr ? idxAttr.getX(t3 + 1) : t3 + 1;
       const c = idxAttr ? idxAttr.getX(t3 + 2) : t3 + 2;
-      this.triVerts[t3] = a;
-      this.triVerts[t3 + 1] = b;
-      this.triVerts[t3 + 2] = c;
+      if (!indices) {
+        this.triVerts[t3] = a;
+        this.triVerts[t3 + 1] = b;
+        this.triVerts[t3 + 2] = c;
+      }
 
       const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
       const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
@@ -58,6 +68,12 @@ export class MeshBVH {
 
     if (triCount > 0) {
       this._buildNode(0, triCount, 0, triMin, triMax, centroids);
+      // Release the worst-case construction capacity. A subarray would retain it.
+      this.bounds = this.bounds.slice(0, this._nodeCount * 6);
+      this.first = this.first.slice(0, this._nodeCount);
+      this.count = this.count.slice(0, this._nodeCount);
+      this.left = this.left.slice(0, this._nodeCount);
+      this.right = this.right.slice(0, this._nodeCount);
     }
 
     this._stack = new Int32Array(64);
@@ -158,7 +174,7 @@ export class MeshBVH {
     return tmax >= Math.max(0, tmin) && tmin < maxDist ? tmin : Infinity;
   }
 
-  raycast(ray, filterFn = null) {
+  raycast(ray, filterFn = null, out = null) {
     if (this._nodeCount === 0) return null;
     const ox = ray.origin.x, oy = ray.origin.y, oz = ray.origin.z;
     const dx = ray.direction.x, dy = ray.direction.y, dz = ray.direction.z;
@@ -260,28 +276,30 @@ export class MeshBVH {
     const t3 = bestTri * 3;
     const ia = triVerts[t3], ib = triVerts[t3 + 1], ic = triVerts[t3 + 2];
 
-    const point = new THREE.Vector3(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist);
-    let normal;
+    const hit = out || createRayHit();
+    hit.distance = bestDist;
+    hit.point.set(ox + dx * bestDist, oy + dy * bestDist, oz + dz * bestDist);
     if (this.norm) {
       const a3 = ia * 3, b3 = ib * 3, c3 = ic * 3;
-      normal = new THREE.Vector3(
+      hit.normal.set(
         w * this.norm[a3] + u * this.norm[b3] + v * this.norm[c3],
         w * this.norm[a3 + 1] + u * this.norm[b3 + 1] + v * this.norm[c3 + 1],
         w * this.norm[a3 + 2] + u * this.norm[b3 + 2] + v * this.norm[c3 + 2]
       ).normalize();
     } else {
-      normal = new THREE.Vector3(0, 1, 0);
+      hit.normal.set(0, 1, 0);
     }
 
-    let uv = null;
     if (this.uv) {
       const a2 = ia * 2, b2 = ib * 2, c2 = ic * 2;
-      uv = new THREE.Vector2(
+      if (!hit.uv) hit.uv = new THREE.Vector2();
+      hit.uv.set(
         w * this.uv[a2] + u * this.uv[b2] + v * this.uv[c2],
         w * this.uv[a2 + 1] + u * this.uv[b2 + 1] + v * this.uv[c2 + 1]
       );
+    } else {
+      hit.uv = null;
     }
-
-    return { distance: bestDist, point, normal, uv };
+    return hit;
   }
 }

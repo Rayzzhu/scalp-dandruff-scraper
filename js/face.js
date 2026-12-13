@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
-import { MeshBVH } from './bvh.js';
+import { MeshBVH, createRayHit } from './bvh.js';
 
 const HEAD_SCALE = 3.55;
 const HEAD_OFFSET_X = 0.24;
@@ -171,6 +171,7 @@ function skinDetail() {
 
 function addSkinLighting(material, pressUniforms) {
   const detail = skinDetail();
+  material.addEventListener('dispose', () => detail.dispose());
   material.onBeforeCompile = (shader) => {
     shader.uniforms.skinDetail = { value: detail };
     shader.uniforms.pressPoint = pressUniforms.pressPoint;
@@ -192,14 +193,18 @@ varying float vPressIndent;
 varying float vPressRing;
 ` + shader.vertexShader.replace('#include <begin_vertex>', `
         #include <begin_vertex>
-        float rn = length(transformed - pressPoint) / max(0.05, pressRadius);
-        float indent = exp(-rn * rn * 1.85);
-        float ridge = exp(-pow(rn - 1.15, 2.0) * 3.2) * 0.24;
-        float ringEdge = exp(-pow(rn - 0.82, 2.0) * 5.0);
-        transformed += pressNormal * (-pressDepth * indent + pressDepth * ridge);
-        float pFactor = clamp(pressDepth / 0.085, 0.0, 1.0);
-        vPressIndent = indent * pFactor;
-        vPressRing = ringEdge * pFactor;`);
+        vPressIndent = 0.0;
+        vPressRing = 0.0;
+        if (pressDepth > 0.0) {
+          float rn = length(transformed - pressPoint) / max(0.05, pressRadius);
+          float indent = exp(-rn * rn * 1.85);
+          float ridge = exp(-3.2 * (rn - 1.15) * (rn - 1.15)) * 0.24;
+          float ringEdge = exp(-5.0 * (rn - 0.82) * (rn - 0.82));
+          transformed += pressNormal * (pressDepth * (ridge - indent));
+          float pFactor = clamp(pressDepth / 0.085, 0.0, 1.0);
+          vPressIndent = indent * pFactor;
+          vPressRing = ringEdge * pFactor;
+        }`);
     shader.fragmentShader = `uniform sampler2D skinDetail;
 varying float vPressIndent;
 varying float vPressRing;
@@ -223,27 +228,100 @@ varying float vPressRing;
   material.customProgramCacheKey = () => 'skin-wrap-press-r170';
 }
 
+// The full-size canvas remains authoritative for export and WebGL context recovery.
+// Dynamic paint needs only linear filtering. Static scan normals, microdetail and
+// scalp bump retain trilinear mipmaps for minified and oblique views.
+export class SkinTexture extends THREE.CanvasTexture {
+  constructor(canvas, renderer, base = null, state = null) {
+    super(canvas);
+    this.generateMipmaps = false;
+    this.minFilter = THREE.LinearFilter;
+    this.colorSpace = base ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    this._renderer = renderer;
+    this._base = base;
+    this._state = state;
+    this._ctx = base ? canvas.getContext('2d') : null;
+    this._dest = new THREE.Vector2();
+    this._stage = null;
+    this.pending = false;
+    this._uploaded = -1;
+    this.onUpdate = () => { this._uploaded = this.version; };
+  }
+
+  mark(px, py, radius) {
+    const s = this.image.width;
+    const left = Math.max(0, Math.floor(px - radius - 2));
+    const top = Math.max(0, Math.floor(py - radius - 2));
+    const right = Math.min(s, Math.ceil(px + radius + 2));
+    const bottom = Math.min(s, Math.ceil(py + radius + 2));
+    if (left >= right || top >= bottom) return;
+    this.x0 = this.pending ? Math.min(left, this.x0) : left;
+    this.y0 = this.pending ? Math.min(top, this.y0) : top;
+    this.x1 = this.pending ? Math.max(right, this.x1) : right;
+    this.y1 = this.pending ? Math.max(bottom, this.y1) : bottom;
+    this.pending = true;
+  }
+
+  reset() {
+    this.pending = false;
+    const size = this.image.width;
+    this.mark(0, 0, size);
+    this.flush();
+  }
+
+  flush() {
+    if (!this.pending) return;
+    this.pending = false;
+    const { x0, y0, x1, y1 } = this;
+    const w = x1 - x0, h = y1 - y0;
+    if (this._ctx) {
+      this._ctx.drawImage(this._base, x0, y0, w, h, x0, y0, w, h);
+      this._ctx.drawImage(this._state, x0, y0, w, h, x0, y0, w, h);
+    }
+    const size = this.image.width;
+    const renderer = this._renderer;
+    if (this._uploaded !== this.version || !renderer?.copyTextureToTexture ||
+        w * h >= size * size * 0.40 || renderer.getContext().isContextLost()) {
+      this.needsUpdate = true;
+      return;
+    }
+    // Stage an opaque crop through Three's public API. Flip the destination
+    // once, without combining source-row offsets with UNPACK_FLIP_Y_WEBGL.
+    if (!this._stage) this._stage = new THREE.Texture(document.createElement('canvas'));
+    const patch = this._stage.image;
+    const pw = Math.min(size, Math.ceil(w / 32) * 32);
+    const ph = Math.min(size, Math.ceil(h / 32) * 32);
+    if (patch.width !== pw) patch.width = pw;
+    if (patch.height !== ph) patch.height = ph;
+    const x = Math.min(x0, size - pw), y = Math.min(y0, size - ph);
+    patch.getContext('2d').drawImage(this.image, x, y, pw, ph, 0, 0, pw, ph);
+    this._dest.set(x, size - y - ph);
+    renderer.copyTextureToTexture(this._stage, this, null, this._dest);
+  }
+
+  dispose() {
+    super.dispose();
+    this._stage?.dispose();
+    this._stage = null;
+    this._uploaded = -1;
+  }
+}
+
 export class FaceSystem {
-  constructor() {
+  constructor(renderer = null) {
     this.group = new THREE.Group();
     this.ready = false;
     this._loadPromise = null;
 
-    this.texSize = 1024;
+    this.texSize = 1;
     this.baseCanvas = document.createElement('canvas');
     this.stateCanvas = document.createElement('canvas');
     this.diffCanvas = document.createElement('canvas');
     this.roughCanvas = document.createElement('canvas');
     this._setCanvasSizes(this.texSize);
 
-    this.diffTex = new THREE.CanvasTexture(this.diffCanvas);
-    this.diffTex.colorSpace = THREE.SRGBColorSpace;
-    this.diffTex.anisotropy = 8;
-
-    this.roughTex = new THREE.CanvasTexture(this.roughCanvas);
-    this.roughTex.generateMipmaps = false;
-    this.roughTex.minFilter = THREE.LinearFilter;
-    this.roughTex.anisotropy = 4;
+    this.diffTex = new SkinTexture(this.diffCanvas, renderer, this.baseCanvas, this.stateCanvas);
+    this.roughTex = new SkinTexture(this.roughCanvas, renderer);
 
     this.normalTex = null;
     this.colImg = null;
@@ -281,11 +359,9 @@ export class FaceSystem {
     this.group.add(this.mesh);
 
     this._grid = null;
+    this._paintHit = createRayHit();
     this._preset = null;
     this._settings = null;
-    this._dirtyDiff = false;
-    this._dirtyRough = false;
-    this._dirtyRect = null;
     this._lastUpload = 0;
     this.bvh = null;
     this._softCanvas = document.createElement('canvas');
@@ -353,8 +429,8 @@ export class FaceSystem {
     return this._loadPromise;
   }
 
-  raycastRay(ray) {
-    return this.bvh ? this.bvh.raycast(ray) : null;
+  raycastRay(ray, out = null) {
+    return this.bvh ? this.bvh.raycast(ray, null, out) : null;
   }
 
   // Bin front-facing triangles by projected XY bounds. Each lookup only
@@ -391,7 +467,7 @@ export class FaceSystem {
     this._grid = grid;
   }
 
-  sampleSurfacePoint(x, y) {
+  sampleSurfacePoint(x, y, out = null) {
     if (!this._grid || x < GRID_MIN_X || x > GRID_MAX_X || y < GRID_MIN_Y || y > GRID_MAX_Y) return null;
     const cell = this._grid[this._cellY(y) * GRID_N + this._cellX(x)];
     const { position, normal, uv } = this.mesh.geometry.attributes;
@@ -405,15 +481,19 @@ export class FaceSystem {
     }
     if (!tri) return null;
     const { a, b, c } = tri;
-    const sample = (attr, k) => {
-      const d = attr.array, n = attr.itemSize;
-      return (1-u-v) * d[a*n+k] + u * d[b*n+k] + v * d[c*n+k];
-    };
-    return {
-      point: new THREE.Vector3(x, y, z),
-      normal: new THREE.Vector3(sample(normal, 0), sample(normal, 1), sample(normal, 2)).normalize(),
-      uv: new THREE.Vector2(sample(uv, 0), sample(uv, 1)),
-    };
+    const hit = out || createRayHit();
+    const w = 1 - u - v;
+    hit.point.set(x, y, z);
+    hit.normal.set(
+      w * normal.getX(a) + u * normal.getX(b) + v * normal.getX(c),
+      w * normal.getY(a) + u * normal.getY(b) + v * normal.getY(c),
+      w * normal.getZ(a) + u * normal.getZ(b) + v * normal.getZ(c),
+    ).normalize();
+    hit.uv.set(
+      w * uv.getX(a) + u * uv.getX(b) + v * uv.getX(c),
+      w * uv.getY(a) + u * uv.getY(b) + v * uv.getY(c),
+    );
+    return hit;
   }
 
   getFaceSurface(x, y) {
@@ -432,18 +512,20 @@ export class FaceSystem {
     // Follow the actual fold in the scanned closed lids. One tapered ribbon
     // per lash, batched for both eyes, including the sparse inner corners.
     const positions = [], colors = [], indices = [];
+    const upperHit = createRayHit(), lowerHit = createRayHit(), base = new THREE.Vector3();
     for (const side of [-1, 1]) {
       const start = side < 0 ? 1.32 : 1.13;
       for (let i = 0; i < 98; i++) {
         const u = (i + Math.random() * 0.8) / 98;
         const x = side * (start + u * 1.86);
-        let base, slope = -Infinity;
+        let slope = -Infinity;
         for (let j = 0; j <= 24; j++) {
           const y = -6.25 - j * 0.02;
-          const upper = this.sampleSurfacePoint(x, y);
-          const lower = this.sampleSurfacePoint(x, y - 0.065);
+          const upper = this.sampleSurfacePoint(x, y, upperHit);
+          const lower = this.sampleSurfacePoint(x, y - 0.065, lowerHit);
+          if (!upper || !lower) continue;
           const dz = upper.point.z - lower.point.z;
-          if (dz > slope) { slope = dz; base = upper.point; }
+          if (dz > slope) { slope = dz; base.copy(upper.point); }
         }
         if (slope < 0.04) continue;
         const size = Math.sin(Math.PI * u) ** 0.5;
@@ -488,45 +570,7 @@ export class FaceSystem {
     }
     this.baseCtx = this.baseCanvas.getContext('2d');
     this.stateCtx = this.stateCanvas.getContext('2d');
-    this.diffCtx = this.diffCanvas.getContext('2d');
     this.roughCtx = this.roughCanvas.getContext('2d');
-  }
-
-  _markDirtyRect(px, py, rad) {
-    const s = this.texSize;
-    const x0 = Math.max(0, Math.floor(px - rad - 2));
-    const y0 = Math.max(0, Math.floor(py - rad - 2));
-    const x1 = Math.min(s, Math.ceil(px + rad + 2));
-    const y1 = Math.min(s, Math.ceil(py + rad + 2));
-    if (x1 <= x0 || y1 <= y0) return;
-    if (!this._dirtyRect) {
-      this._dirtyRect = { x0, y0, x1, y1 };
-    } else {
-      if (x0 < this._dirtyRect.x0) this._dirtyRect.x0 = x0;
-      if (y0 < this._dirtyRect.y0) this._dirtyRect.y0 = y0;
-      if (x1 > this._dirtyRect.x1) this._dirtyRect.x1 = x1;
-      if (y1 > this._dirtyRect.y1) this._dirtyRect.y1 = y1;
-    }
-  }
-
-  _compositeDiffuse(full = false) {
-    const s = this.texSize;
-    if (full || !this._dirtyRect) {
-      this.diffCtx.clearRect(0, 0, s, s);
-      this.diffCtx.drawImage(this.baseCanvas, 0, 0);
-      this.diffCtx.drawImage(this.stateCanvas, 0, 0);
-      this._dirtyRect = null;
-      return;
-    }
-    const { x0, y0, x1, y1 } = this._dirtyRect;
-    const w = x1 - x0;
-    const h = y1 - y0;
-    if (w > 0 && h > 0) {
-      this.diffCtx.clearRect(x0, y0, w, h);
-      this.diffCtx.drawImage(this.baseCanvas, x0, y0, w, h, x0, y0, w, h);
-      this.diffCtx.drawImage(this.stateCanvas, x0, y0, w, h, x0, y0, w, h);
-    }
-    this._dirtyRect = null;
   }
 
   _uvToPx(u, v) {
@@ -549,9 +593,25 @@ export class FaceSystem {
     }
 
     const s = this.texSize;
+    this.setPress(null, null, false);
+    this.pressUniforms.pressDepth.value = 0;
+    if (this._baseTint !== preset.skinTint || this._baseSize !== s || this._baseImage !== this.colImg) {
+      this._paintBase(preset);
+      this._baseTint = preset.skinTint;
+      this._baseSize = s;
+      this._baseImage = this.colImg;
+    }
+    this.stateCtx.clearRect(0, 0, s, s);
+    this._paintOil(settings);
+    this.applyVisualSettings(settings);
+    this.diffTex.reset();
+    this.roughTex.reset();
+    this._lastUpload = 0;
+  }
+
+  _paintBase(preset) {
+    const s = this.texSize;
     const bctx = this.baseCtx;
-    const sctx = this.stateCtx;
-    const rctx = this.roughCtx;
 
     bctx.fillStyle = preset.skinTint;
     bctx.fillRect(0, 0, s, s);
@@ -626,9 +686,11 @@ export class FaceSystem {
     bctx.fillStyle = gownGrad;
     bctx.fillRect(0, s * 0.88, s, s * 0.12);
 
-    // 2. Clear dynamic pore/acne state layer
-    sctx.clearRect(0, 0, s, s);
+  }
 
+  _paintOil(settings) {
+    const s = this.texSize;
+    const rctx = this.roughCtx;
     const sc = s / 1024;
     // Project the oil mask from anatomical locations through the same UVs
     // used when a tool wipes, hydrates or clears a pore.
@@ -654,16 +716,6 @@ export class FaceSystem {
       rctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     }
 
-    this._compositeDiffuse(true);
-    this.applyVisualSettings(settings);
-    this.diffTex.needsUpdate = true;
-    this.roughTex.needsUpdate = true;
-  }
-
-  _resolveUV(uOrX, vOrY, isWorld = false) {
-    if (!isWorld) return { u: uOrX, v: vOrY };
-    const s = this.getFaceSurface(uOrX, vOrY);
-    return { u: s.uv.x, v: s.uv.y };
   }
 
   addPoreRimUV(u, v, radiusPx = 1.6) {
@@ -679,8 +731,7 @@ export class FaceSystem {
     this.stateCtx.beginPath();
     this.stateCtx.arc(px, py, rad, 0, Math.PI * 2);
     this.stateCtx.fill();
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   addEmptyPoreUV(u, v, radiusPx = 2.2) {
@@ -693,20 +744,20 @@ export class FaceSystem {
     this.stateCtx.globalCompositeOperation = 'destination-out';
     this.stateCtx.beginPath();
     this.stateCtx.arc(px, py, wipe, 0, Math.PI * 2);
-    this.stateCtx.fillStyle = 'rgba(0,0,0,0.93)';
+    this.stateCtx.fillStyle = '#000';
     this.stateCtx.fill();
     this.stateCtx.restore();
-    const rad = Math.max(0.65, Math.min(1.25, radiusPx * 0.43) * sc);
+    const rad = Math.max(0.70, Math.min(1.35, radiusPx * 0.46) * sc);
     const g = this.stateCtx.createRadialGradient(px, py, 0, px, py, rad);
-    g.addColorStop(0, 'rgba(77, 37, 26, 0.33)');
-    g.addColorStop(0.64, 'rgba(115, 63, 48, 0.12)');
+    g.addColorStop(0, 'rgba(94, 50, 36, 0.21)');
+    g.addColorStop(0.45, 'rgba(134, 76, 55, 0.10)');
+    g.addColorStop(0.72, 'rgba(255, 218, 192, 0.095)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.beginPath();
     this.stateCtx.arc(px, py, rad, 0, Math.PI * 2);
     this.stateCtx.fill();
-    this._markDirtyRect(px, py, Math.max(wipe, rad));
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, Math.max(wipe, rad));
   }
 
   addPimpleHaloUV(u, v, radiusUV = 0.016, strength = 0.55) {
@@ -719,8 +770,7 @@ export class FaceSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   clearHaloUV(u, v, radiusUV = 0.018) {
@@ -734,8 +784,7 @@ export class FaceSystem {
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
     this.stateCtx.restore();
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   addRednessAtUV(u, v, radiusUV = 0.018, strength = 0.35) {
@@ -748,8 +797,7 @@ export class FaceSystem {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     this.stateCtx.fillStyle = g;
     this.stateCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
+    this.diffTex.mark(px, py, rad);
   }
 
   cleanOilAtUV(u, v, radiusUV = 0.045, amount = 0.34) {
@@ -760,7 +808,7 @@ export class FaceSystem {
     g.addColorStop(1, 'rgba(208, 208, 208, 0)');
     this.roughCtx.fillStyle = g;
     this.roughCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-    this._dirtyRough = true;
+    this.roughTex.mark(px, py, rad);
   }
 
   hydrateAtUV(u, v, radiusUV = 0.06, amount = 0.36) {
@@ -782,19 +830,18 @@ export class FaceSystem {
     this.roughCtx.fillStyle = rg;
     this.roughCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
 
-    this._markDirtyRect(px, py, rad);
-    this._dirtyDiff = true;
-    this._dirtyRough = true;
+    this.diffTex.mark(px, py, rad);
+    this.roughTex.mark(px, py, rad);
   }
 
   cleanOilAt(worldX, worldY, radiusWorld = 0.8, amount = 0.32) {
-    const { u, v } = this._resolveUV(worldX, worldY, true);
-    this.cleanOilAtUV(u, v, radiusWorld * 0.055, amount);
+    const hit = this.sampleSurfacePoint(worldX, worldY, this._paintHit);
+    if (hit) this.cleanOilAtUV(hit.uv.x, hit.uv.y, radiusWorld * 0.055, amount);
   }
 
   hydrateAt(worldX, worldY, radiusWorld = 1.05, amount = 0.34) {
-    const { u, v } = this._resolveUV(worldX, worldY, true);
-    this.hydrateAtUV(u, v, radiusWorld * 0.058, amount);
+    const hit = this.sampleSurfacePoint(worldX, worldY, this._paintHit);
+    if (hit) this.hydrateAtUV(hit.uv.x, hit.uv.y, radiusWorld * 0.058, amount);
   }
 
   applyVisualSettings(settings) {
@@ -804,16 +851,10 @@ export class FaceSystem {
   }
 
   flush(nowMs, force = false) {
-    if (!force && nowMs - this._lastUpload < 100) return;
-    if (this._dirtyDiff) {
-      this._compositeDiffuse();
-      this.diffTex.needsUpdate = true;
-      this._dirtyDiff = false;
-    }
-    if (this._dirtyRough) {
-      this.roughTex.needsUpdate = true;
-      this._dirtyRough = false;
-    }
-    this._lastUpload = nowMs;
+    if (!this.diffTex.pending && !this.roughTex.pending) return;
+    if (!force && nowMs - this._lastUpload < 64) return;
+    this.diffTex.flush();
+    this.roughTex.flush();
+    this._lastUpload = Number.isFinite(nowMs) ? nowMs : performance.now();
   }
 }

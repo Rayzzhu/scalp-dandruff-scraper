@@ -27,7 +27,7 @@ function createKnurlTexture() {
   return tex;
 }
 
-function createShadowDiscTexture() {
+export function createShadowDiscTexture() {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 64;

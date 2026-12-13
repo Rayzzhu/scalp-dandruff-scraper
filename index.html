@@ -28,7 +28,7 @@
   <!-- Start Screen -->
   <section id="start-screen" class="screen active">
     <div class="start-top">
-      <div class="lang-switch" role="group" aria-label="Language">
+      <div class="lang-switch" role="group" aria-label="界面语言" data-i18n-aria="settingsLabels.language">
         <button class="lang-btn active" data-lang="zh">简体中文</button>
         <button class="lang-btn" data-lang="ja">日本語</button>
         <button class="lang-btn" data-lang="en">English</button>
@@ -84,7 +84,7 @@
         </div>
 
         <div class="start-actions">
-          <button id="btn-start" disabled class="primary-btn loading" data-i18n="loadingModel">正在加载 3D 皮肤模型…</button>
+          <button id="btn-start" disabled class="primary-btn loading" data-i18n="startBtn">正在加载 3D 皮肤模型…</button>
         </div>
       </div>
     </div>
@@ -117,6 +117,7 @@
 
       <div class="hud-top-right">
         <div id="phase-badge" class="phase-pill hidden"></div>
+        <div id="gesture-hint" class="phase-pill hidden" role="status" data-i18n="gestureHint">双指缩放 · 点左上角切换脸部和头顶</div>
         <div id="tool-controls" class="tool-controls hidden">
           <button id="btn-swap" class="pill-btn active-tool-btn">
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1.5"/><rect x="12" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="12" width="6" height="6" rx="1.5"/><rect x="12" y="12" width="6" height="6" rx="1.5"/></svg>
@@ -155,7 +156,7 @@
     <div id="tool-drawer" class="tool-drawer card-paper hidden">
       <div class="drawer-head">
         <span data-i18n="selectTool">选择工具</span>
-        <button id="btn-close-drawer" class="icon-close" aria-label="Close">✕</button>
+        <button id="btn-close-drawer" class="icon-close" aria-label="关闭" data-i18n-aria="close">✕</button>
       </div>
       <div class="tool-grid" id="tool-grid"></div>
     </div>
@@ -198,7 +199,7 @@
     <div class="modal-card card-paper">
       <div class="modal-head">
         <h2 data-i18n="settings">设置</h2>
-        <button id="btn-close-settings" class="icon-close" aria-label="Close">✕</button>
+        <button id="btn-close-settings" class="icon-close" aria-label="关闭" data-i18n-aria="close">✕</button>
       </div>
       <div class="tabs" id="settings-tabs">
         <button class="tab-btn active" data-tab="tools" data-i18n="tabs.tools">工具</button>
@@ -217,20 +218,22 @@
 
   <!-- Album Modal -->
   <div id="album-modal" class="modal-backdrop hidden">
-    <div class="modal-card card-paper album-card">
+    <div class="modal-card card-paper album-card" role="dialog" aria-modal="true" aria-labelledby="album-title">
       <div class="modal-head">
-        <h2 data-i18n="album">相册</h2>
-        <button id="btn-close-album" class="icon-close" aria-label="Close">✕</button>
+        <h2 id="album-title" data-i18n="album">相册</h2>
+        <button id="btn-close-album" class="icon-close" aria-label="关闭" data-i18n-aria="close">✕</button>
       </div>
-      <p class="album-note" data-i18n="albumNote">每次查看用过的工具、黑布拍落/擦拭、或揭下的鼻贴/发缝贴时，都会自动保存 1 张照片（本机最多保留最新 12 张）。</p>
-      <div id="album-grid" class="album-grid"></div>
+      <p id="album-status" role="status"></p>
       <div id="album-zoom" class="album-zoom hidden">
-        <img id="album-zoom-img" alt="Album Snapshot" />
+        <img id="album-zoom-img" alt="" aria-labelledby="album-zoom-caption" />
         <div class="album-zoom-meta">
           <span id="album-zoom-caption"></span>
+          <button id="btn-album-delete" class="pill-btn small" data-i18n="deletePhoto">删除此照片</button>
           <button id="btn-album-zoom-close" class="pill-btn small" data-i18n="close">关闭</button>
         </div>
       </div>
+      <p class="album-note" data-i18n="albumNote">查看工具、擦拭、拍落或撕下贴片时，有收获就会自动拍照。本机最多保留最近 12 张。</p>
+      <div id="album-grid" class="album-grid"></div>
       <div class="modal-foot">
         <button id="btn-album-clear" class="pill-btn subtle" data-i18n="deleteAll">全部删除</button>
       </div>
@@ -262,7 +265,7 @@
 
       <div class="summary-main">
         <div class="trophy-box">
-          <img id="sum-trophy-img" alt="Trophy" />
+          <img id="sum-trophy-img" alt="" />
           <div id="sum-trophy-label" class="trophy-caption" data-i18n="trophyLabel">战利品特写</div>
         </div>
         <div class="stats-box">
@@ -289,10 +292,10 @@
     <div class="modal-card card-paper save-preview-card">
       <div class="modal-head">
         <h2 data-i18n="saveImage">保存结果图</h2>
-        <button id="btn-close-save-preview" class="icon-close" aria-label="Close">✕</button>
+        <button id="btn-close-save-preview" class="icon-close" aria-label="关闭" data-i18n-aria="close">✕</button>
       </div>
       <p class="album-note" data-i18n="longPressSaveHint">长按下方图片即可保存到手机相册或转发给朋友</p>
-      <img id="save-preview-img" class="save-preview-img" alt="Result Card" />
+      <img id="save-preview-img" class="save-preview-img" alt="" />
       <button id="btn-share-card" class="primary-btn small hidden" data-i18n="shareImage">分享结果图</button>
     </div>
   </div>

@@ -1,5 +1,6 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { ResidueBatch, createKeratinPlugGeo, cloneTool } from '../plugs.js';
+import { createShadowDiscTexture } from './extractor.js';
 
 export class VacuumTool {
   constructor() {
@@ -7,6 +8,8 @@ export class VacuumTool {
     this.group.visible = false;
     this.model = new THREE.Group();
     this.group.add(this.model);
+    this.model.rotation.set(-0.55, 0, -0.24);
+    const flat = this.model.quaternion.clone().invert();
 
     const nozzleMat = new THREE.MeshPhysicalMaterial({
       color: 0xc9d2db,
@@ -29,9 +32,24 @@ export class VacuumTool {
       metalness: 0.85,
     });
 
-    // Smoked-glass curved suction tip
-    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 0.72, 24, 1, true), nozzleMat);
-    tip.position.set(0, 0.36, 0);
+    // The collection cup leans away from the target, but the entire rim
+    // stays flush with the skin. Blend the bend into the nozzle wall.
+    const glass = new THREE.LatheGeometry([
+      [0.322, 0.033], [0.326, 0.070], [0.322, 0.105], [0.303, 0.170],
+      [0.265, 0.245], [0.236, 0.33], [0.217, 0.418], [0.216, 0.49],
+      [0.222, 0.555], [0.238, 0.61], [0.273, 0.68], [0.295, 0.716],
+    ].map(([r, h]) => new THREE.Vector2(r, h)), 32);
+    const bend = new THREE.Quaternion();
+    const v = new THREE.Vector3();
+    const vertices = glass.attributes.position;
+    for (let i = 0; i < vertices.count; i++) {
+      v.fromBufferAttribute(vertices, i);
+      bend.identity().slerp(flat, 1 - THREE.MathUtils.smoothstep(v.y, 0.08, 0.68));
+      v.applyQuaternion(bend);
+      vertices.setXYZ(i, v.x, v.y, v.z);
+    }
+    glass.computeVertexNormals();
+    const tip = new THREE.Mesh(glass, nozzleMat);
     this.model.add(tip);
 
     // Glowing suction ring
@@ -42,9 +60,16 @@ export class VacuumTool {
       roughness: 0.3,
     });
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.032, 10, 24), this.ringMat);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(0, 0.02, 0);
+    ring.quaternion.copy(flat);
+    ring.rotateX(Math.PI / 2);
+    ring.position.set(0, 0.032, 0).applyQuaternion(flat);
     this.model.add(ring);
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: createShadowDiscTexture(), transparent: true, opacity: 0.04, depthWrite: false,
+    });
+    this.shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.52, 32), this.shadowMat);
+    this.shadowDisc.rotation.x = -Math.PI / 2;
+    this.group.add(this.shadowDisc);
 
     // Clear smoked dust cup + brushed warm-bronze collar
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.41, 0.36, 0.14, 24), bronzeMat);
@@ -71,9 +96,10 @@ export class VacuumTool {
     this.model.add(this.flight.mesh);
     this.flying = [];
     this.collected = 0;
-    this.model.rotation.x = -0.55;
-    this.model.rotation.z = -0.24;
     this.up = new THREE.Vector3(0, 1, 0);
+    this.pressure = 0;
+    this._flat = flat;
+    this._bend = bend;
   }
 
   spawnIntake(items) {
@@ -129,6 +155,8 @@ export class VacuumTool {
       const rad = (1 - f.t) * 0.27;
       const m = this.flight.pose;
       m.position.set(Math.cos(f.angle) * rad, f.t * 1.08, Math.sin(f.angle) * rad + 0.05 * f.t);
+      m.position.applyQuaternion(this._bend.identity().slerp(this._flat,
+        1 - THREE.MathUtils.smoothstep(m.position.y, 0.08, 0.68)));
       m.rotation.set(0.25, f.angle, 0.25);
       if (f.core) m.scale.set(0.55, 1.45, 0.55);
       else m.scale.set(0.89, 0.27, 0.79);
@@ -136,9 +164,14 @@ export class VacuumTool {
     }
   }
 
-  setAt(pos, normal, active) {
-    this.group.position.copy(pos).addScaledVector(normal, active ? 0.075 : 0.32);
+  setAt(pos, normal, active, dt = 1 / 60) {
+    this.pressure = THREE.MathUtils.damp(this.pressure, active ? 1 : 0, 34, dt);
+    const lift = 0.32 - this.pressure * 0.315;
+    this.group.position.copy(pos).addScaledVector(normal, lift);
     this.group.quaternion.setFromUnitVectors(this.up, normal);
+    this.shadowDisc.position.y = 0.005 - lift;
+    this.shadowDisc.scale.setScalar(1.12 - 0.08 * this.pressure);
+    this.shadowMat.opacity = 0.04 + 0.31 * this.pressure;
     this.ringMat.emissiveIntensity = active ? 0.86 + 0.18 * Math.sin(performance.now() * 0.035) : 0.15;
   }
 }

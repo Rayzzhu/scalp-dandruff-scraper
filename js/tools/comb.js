@@ -1,5 +1,11 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { ResidueLayer } from '../flakes.js';
+import { createShadowDiscTexture } from './extractor.js';
+
+const HALF_SPAN = 1.12;
+const TOOTH_COUNT = 38;
+const PITCH = 2 * HALF_SPAN / (TOOTH_COUNT - 1);
+const tipDrop = (x) => 0.052 * (x / HALF_SPAN) ** 2;
 
 function createClothRibTexture() {
   const c = document.createElement('canvas');
@@ -97,25 +103,42 @@ export class CombTool {
     collar.rotation.z = 0.08;
     this.model.add(collar);
 
-    // 38 fine tapered beveled teeth aligned under the spine
-    const toothGeo = new THREE.CylinderGeometry(0.011, 0.018, 0.50, 8);
-    this.teethCount = 38;
+    // Local +Y goes from the rounded tip to the thicker root.
+    // End teeth reach slightly lower to follow the crown's convex profile.
+    const toothGeo = new THREE.LatheGeometry([
+      [0, 0], [0.0045, 0.0012], [0.0078, 0.0045], [0.009, 0.009],
+      [0.0094, 0.036], [0.0135, 0.25], [0.018, 0.452], [0.021, 0.49], [0.021, 0.525],
+    ].map(([r, h]) => new THREE.Vector2(r, h)), 10);
+    this.teethCount = TOOTH_COUNT;
     const teeth = new THREE.InstancedMesh(toothGeo, toothMat, this.teethCount);
     const matrix = new THREE.Matrix4();
     for (let i = 0; i < this.teethCount; i++) {
-      const tx = -1.12 + (i / (this.teethCount - 1)) * 2.24;
-      teeth.setMatrixAt(i, matrix.makeTranslation(tx, 0.25, 0));
+      const tx = -HALF_SPAN + i * PITCH;
+      const drop = tipDrop(tx);
+      matrix.makeScale(1, 1 + drop / 0.525, 1).setPosition(tx, -drop, 0);
+      teeth.setMatrixAt(i, matrix);
     }
     teeth.castShadow = true;
     this.model.add(teeth);
 
     // Accumulated flakes stuck between teeth
-    this.residue = new ResidueLayer(true);
+    this.residue = new ResidueLayer(true, (piece, fraction) => {
+      const gap = Math.min(TOOTH_COUNT - 2, Math.floor(fraction * (TOOTH_COUNT - 1)));
+      piece.x = (gap + 0.5) * PITCH - HALF_SPAN;
+      piece.y -= tipDrop(piece.x) * (1 - piece.y / 0.525);
+      piece.z = 0.010 + piece.size * (0.018 + Math.random() * 0.07);
+    });
     this.model.add(this.residue.mesh);
     this._clothTex = createClothRibTexture();
-    this._tilt = new THREE.Euler(-0.62, 0.06, -0.04);
     this._up = new THREE.Vector3(0, 1, 0);
-    this.model.rotation.copy(this._tilt);
+    this.model.rotation.set(-0.58, 0.06, 0, 'YXZ');
+    this.pressure = 0;
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: createShadowDiscTexture(), transparent: true, opacity: 0.06, depthWrite: false,
+    });
+    this.shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(1, 28), this.shadowMat);
+    this.shadowDisc.rotation.set(-Math.PI / 2, this.model.rotation.y, 0, 'YXZ');
+    this.group.add(this.shadowDisc);
   }
 
   addResidue(items) {
@@ -166,10 +189,15 @@ export class CombTool {
     return clone;
   }
 
-  setAt(pos, normal, pressed, depthMode) {
-    this.group.position.copy(pos).addScaledVector(normal, pressed ? 0.015 : 0.24);
+  setAt(pos, normal, pressed, depthMode, dt = 1 / 60) {
+    this.pressure = THREE.MathUtils.damp(this.pressure, pressed ? 1 : 0, 30, dt);
+    const lift = 0.24 - 0.228 * this.pressure;
+    this.group.position.copy(pos).addScaledVector(normal, lift);
     this.group.quaternion.setFromUnitVectors(this._up, normal);
-    this.model.rotation.x = pressed ? (depthMode === 'deep' ? -0.90 : -0.74) : -0.58;
+    this.model.rotation.x = -0.58 - (depthMode === 'deep' ? 0.32 : 0.16) * this.pressure;
+    this.shadowDisc.position.y = 0.005 - lift;
+    this.shadowDisc.scale.set(1.53, 0.21 - 0.065 * this.pressure, 1);
+    this.shadowMat.opacity = 0.055 + this.pressure * 0.39;
     this.residue.update();
   }
 }

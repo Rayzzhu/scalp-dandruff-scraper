@@ -31,6 +31,11 @@ export class SoundEngine {
   }
 
   unlock() {
+    if (this.ctx?.state === 'closed') {
+      this.stopAllLoops();
+      this.ctx.onstatechange = null;
+      this.master = this.noiseBuffer = this.ctx = null;
+    }
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
@@ -40,7 +45,16 @@ export class SoundEngine {
         return;
       }
       this.ctx.onstatechange = () => {
-        if (this.ctx.state === 'running' && this._steamWanted) this.startSteam();
+        const state = this.ctx.state;
+        if (state === 'running') {
+          if (!document.hidden && this._steamWanted) this.startSteam();
+        } else if (state === 'interrupted' || state === 'suspended' || state === 'closed') {
+          // WebKit can interrupt without a visibility event, e.g. a phone call.
+          // Disconnect now: a scheduled fade cannot advance on a stopped clock.
+          this._stopLoop('steam', true);
+          this._stopLoop('vac', true);
+          this.onInterrupt?.();
+        }
       };
       this.master = this.ctx.createGain();
       this.master.gain.value = this.enabled ? this.volume : 0;
@@ -54,14 +68,16 @@ export class SoundEngine {
         s.start(0);
       } catch {}
     }
-    if (this.ctx.state !== 'running') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
+      // Retry on the next real user gesture if foreground resume isn't permitted.
+      try { this.ctx.resume()?.catch(() => {}); } catch {}
     }
   }
 
   stopAllLoops() {
-    this.stopSteam();
-    this.setVacuumActive(false);
+    this._steamWanted = false;
+    this._stopLoop('steam', true);
+    this._stopLoop('vac', true);
   }
 
   _createNoiseBuffer() {
@@ -84,12 +100,15 @@ export class SoundEngine {
     if (style) this.style = style;
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(this.enabled ? this.volume : 0, this.ctx.currentTime, 0.03);
-      if (this._steamWanted && this.enabled && !this._steamNode) this.startSteam();
+      if (!this.enabled || this.volume <= 0.01) {
+        this._stopLoop('steam', true);
+        this._stopLoop('vac', true);
+      } else if (this._steamWanted && !this._steamNode) this.startSteam();
     }
   }
 
   _canPlay() {
-    return this.ctx && this.ctx.state === 'running' && this.master && this.enabled && this.volume > 0.01;
+    return !document.hidden && this.ctx && this.ctx.state === 'running' && this.master && this.enabled && this.volume > 0.01;
   }
 
   startSteam() {
@@ -114,15 +133,24 @@ export class SoundEngine {
 
   stopSteam() {
     this._steamWanted = false;
-    if (this._steamNode && this.ctx) {
-      const g = this._steamGain;
-      const n = this._steamNode;
-      g.gain.cancelScheduledValues(this.ctx.currentTime);
-      g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.055);
-      n.stop(this.ctx.currentTime + 0.28);
-      this._steamNode = null;
-      this._steamGain = null;
+    this._stopLoop('steam');
+  }
+
+  _stopLoop(kind, immediately = false) {
+    const node = this['_' + kind + 'Node'];
+    if (!node) return;
+    const gain = this['_' + kind + 'Gain'];
+    this['_' + kind + 'Node'] = this['_' + kind + 'Gain'] = null;
+    const now = this.ctx.currentTime;
+    const stop = immediately || this.ctx.state !== 'running';
+    const release = kind === 'steam' ? 0.055 : 0.025;
+    if (stop) {
+      gain.disconnect();
+    } else {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0.0001, now, release);
     }
+    node.stop(stop ? now : now + release * 5);
   }
 
   _noise(freq, q, duration, level, endRatio, delay = 0) {
@@ -228,15 +256,7 @@ export class SoundEngine {
 
   setVacuumActive(active, level = 1) {
     if (!active || !this._canPlay()) {
-      if (this._vacNode && this.ctx) {
-        const g = this._vacGain;
-        const n = this._vacNode;
-        g.gain.cancelScheduledValues(this.ctx.currentTime);
-        g.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.025);
-        n.stop(this.ctx.currentTime + 0.15);
-        this._vacNode = null;
-        this._vacGain = null;
-      }
+      this._stopLoop('vac');
       return;
     }
     if (!this._vacNode) {

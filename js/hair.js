@@ -9,6 +9,7 @@ export class HairSystem {
     this.contact = new THREE.Vector3();
     this.target = new THREE.Vector3();
     this.force = { value: 0 };
+    this.sheet = new THREE.Vector3();
     this.targetForce = 0;
     this.material = new THREE.MeshPhysicalMaterial({
       vertexColors: true,
@@ -25,12 +26,20 @@ export class HairSystem {
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.hairContact = { value: this.contact };
       shader.uniforms.hairForce = this.force;
-      shader.vertexShader = 'uniform vec3 hairContact;\nuniform float hairForce;\n' + shader.vertexShader;
+      shader.uniforms.sheet = { value: this.sheet };
+      shader.vertexShader = 'uniform vec3 hairContact, sheet;\nuniform float hairForce;\nattribute vec2 rootProfile;\n' + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
         #include <begin_vertex>
         vec2 gap = position.xz - hairContact.xz;
         float bend = hairForce * uv.x * (1.0 - smoothstep(0.0, 2.5, dot(gap, gap)));
         transformed += vec3(uv.y * 0.11, 0.20, gap.y * 0.22) * bend;
+        // Flatten only the raised part under the adhesive. Release from +Z to -Z.
+        if (sheet.x > 0.0) {
+          float side = rootProfile.x - sheet.x;
+          float end = max(sheet.y - position.z, position.z - sheet.z);
+          float contact = 1.0 - smoothstep(0.0, 0.35, max(side, end));
+          transformed.y -= contact * (0.87 * rootProfile.y + 0.20 * bend);
+        }
       `);
     };
   }
@@ -51,6 +60,7 @@ export class HairSystem {
     const normals = new Float32Array(vertexCount * 3);
     const colors = new Float32Array(vertexCount * 3);
     const uvs = new Float32Array(vertexCount * 2);
+    const rootProfile = new Float32Array(vertexCount * 2);
     const indices = new (vertexCount > 65535 ? Uint32Array : Uint16Array)(count * steps * 6);
     const normal = new THREE.Vector3();
     const tangent = new THREE.Vector3();
@@ -113,6 +123,7 @@ export class HairSystem {
           across.crossVectors(tangent, normal).normalize();
           const halfW = thin * rootTaper * (1.0 - t * t * 0.96) * edge * (0.38 + 0.62 * fade);
           const value = (0.36 + free * 0.64) * (1 + 0.19 * Math.sin(t * 8 + z));
+          const fromPart = Math.abs(px - partCenterX(pz));
           for (let s = -1; s <= 1; s += 2) {
             const offset = vi * 3;
             positions[offset] = px + across.x * s * halfW;
@@ -124,6 +135,8 @@ export class HairSystem {
             colors[offset + 2] = blue * value;
             uvs[vi * 2] = free;
             uvs[vi * 2 + 1] = side;
+            rootProfile[vi * 2] = fromPart;
+            rootProfile[vi * 2 + 1] = lift;
             vi++;
           }
           if (k > 0) {
@@ -150,11 +163,19 @@ export class HairSystem {
     geo.setAttribute('normal', new THREE.BufferAttribute(normals.subarray(0, vi * 3), 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors.subarray(0, vi * 3), 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uvs.subarray(0, vi * 2), 2));
+    geo.setAttribute('rootProfile', new THREE.BufferAttribute(rootProfile.subarray(0, vi * 2), 2));
     geo.setIndex(new THREE.BufferAttribute(indices.subarray(0, ii), 1));
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.receiveShadow = true;
     this.group.add(this.mesh);
     this.targetForce = this.force.value = 0;
+  }
+
+  setSheet(strip) {
+    if (strip?.group.visible && !strip.isNose) {
+      this.sheet.set(strip.halfW, strip.centerZ - strip.halfLen,
+        strip.centerZ + (1 - 2 * strip.peelProgress) * strip.halfLen);
+    } else this.sheet.x = 0;
   }
 
   setDeflection(worldPos, active, strength = 1) {
